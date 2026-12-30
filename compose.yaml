@@ -1,0 +1,63 @@
+name: sunrain-music
+services:
+  player:
+    image: deluan/navidrome:0.58.0
+    container_name: sunrain-player
+    user: "${PUID:-1000}:${PGID:-1000}"
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      ND_MUSICFOLDER: /music
+      ND_DATAFOLDER: /data
+      ND_SCANNER_SCHEDULE: "@every 30m"
+      ND_SCANNER_WATCHERWAIT: "6s"
+      ND_SCANNER_FOLLOWSYMLINKS: "true"
+      ND_DEFAULTLANGUAGE: zh-Hans
+      ND_ENABLESHARING: "false"
+      ND_ENABLEEXTERNALSERVICES: "false"
+      ND_ENABLEGRAVATAR: "false"
+      ND_LASTFM_ENABLED: "false"
+      ND_LOGLEVEL: warn
+      ND_UIWELCOMEMESSAGE: "Sunrain 音乐"
+      ND_UILOGINBACKGROUNDURL: "/app/sunrain.svg"
+    volumes:
+      - './playback:/data'
+      - './studio/view:/music:ro'
+      - '${MUSIC_DIR:-./library/ready}:/source/ready:ro'
+      - '${INBOX_DIR:-./library/inbox}:/source/inbox:ro'
+      - '${CAR_DIR:-./library/car}:/source/car:ro'
+      - './studio/imports:/store/imports:ro'
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    networks: [private]
+  music:
+    build: .
+    image: ghcr.io/billconan2017/sunrain-music:${SUNRAIN_VERSION:-0.3.0}
+    container_name: sunrain-music
+    depends_on: [player]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    restart: unless-stopped
+    ports:
+      - "${BIND_IP:-127.0.0.1}:${BIND_PORT:-4534}:8080"
+    environment:
+      TZ: Asia/Shanghai
+      SUNRAIN_LOOKUPS: "${SUNRAIN_LOOKUPS:-4}"
+    volumes:
+      - '${MUSIC_DIR:-./library/ready}:/source/ready:ro'
+      - '${INBOX_DIR:-./library/inbox}:/source/inbox:ro'
+      - '${CAR_DIR:-./library/car}:/source/car:ro'
+      - './studio:/store'
+    read_only: true
+    tmpfs:
+      - /tmp:size=48M,noexec,nosuid,nodev
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/studio/health',timeout=4).read()"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+    networks: [private]
+networks:
+  private:
+    driver: bridge

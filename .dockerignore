@@ -1,0 +1,16 @@
+**
+!service/
+!service/*.py
+!requirements.lock
+!prepare-ui.mjs
+!upstream/
+!upstream/navidrome/
+!upstream/navidrome/**
+!THIRD_PARTY_NOTICES.md
+!LICENSE
+!scripts/
+!scripts/**
+!Dockerfile
+upstream/navidrome/ui/node_modules
+upstream/navidrome/ui/build
+**/.git

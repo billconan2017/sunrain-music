@@ -1,0 +1,232 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { usePermissions } from 'react-admin'
+import httpClient from '../dataProvider/httpClient'
+import Studio from './Studio'
+import { missing } from './tracks'
+
+vi.mock('react-admin', () => ({
+  Title: () => null,
+  usePermissions: vi.fn(),
+}))
+vi.mock('../dataProvider/httpClient', () => ({ default: vi.fn() }))
+
+const source = {
+  id: 'test-1',
+  path: 'demo/小雨.flac',
+  title: '小雨',
+  artist: 'Test',
+  lyrics: true,
+  cover: false,
+  imported: false,
+}
+const copied = {
+  ...source,
+  id: 'test-2',
+  title: '晴天',
+  path: 'demo/晴天.flac',
+  album: '晴',
+  lyrics: false,
+  cover: true,
+  imported: true,
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  usePermissions.mockReturnValue({ loaded: true, permissions: 'admin' })
+})
+
+function mockLibrary(tracks, { job = { status: 'idle' }, ...library } = {}) {
+  httpClient.mockImplementation(async (url) => {
+    if (url === '/studio/api/batch') return { json: job }
+    if (url === '/studio/api/tracks') return { json: { tracks, ...library } }
+    throw new Error('Unexpected request to ' + url)
+  })
+}
+
+it('recognizes missing and placeholder album names', () => {
+  for (const album of [
+    undefined,
+    null,
+    '',
+    ' 未分类专辑 ',
+    '未知专辑',
+    '[Unknown Album]',
+  ]) {
+    expect(missing.缺专辑({ album })).toBe(true)
+  }
+  expect(missing.缺专辑({ album: '未知专辑的故事' })).toBe(false)
+})
+
+it('does not read any tracks for regular users', () => {
+  usePermissions.mockReturnValue({ loaded: true, permissions: 'regular' })
+  render(<Studio />)
+  expect(httpClient).not.toHaveBeenCalled()
+})
+
+it('reports deduplication and only copies individual predictions on explicit selection', async () => {
+  mockLibrary(
+    [
+      {
+        ...source,
+        title: '',
+        artist: '',
+        predictedArtist: '推测歌手',
+        predictedTitle: '推测曲名',
+      },
+    ],
+    { originals: 12, duplicates: 6, dedupPending: 3 },
+  )
+  render(<Studio />)
+  expect(await screen.findByText('全库自动去重')).toBeInTheDocument()
+  expect(screen.getByText('原文件')).toHaveTextContent('原文件 12')
+  expect(screen.getByText('已合并')).toHaveTextContent('已合并 6')
+  expect(screen.getByText('声音比对中')).toHaveTextContent('声音比对中 3')
+  fireEvent.click(screen.getByText('小雨.flac'))
+  expect(screen.getByLabelText('歌手')).toHaveValue('')
+  expect(screen.getByLabelText('曲名')).toHaveValue('')
+  fireEvent.click(screen.getByText('采用歌手'))
+  expect(screen.getByLabelText('歌手')).toHaveValue('推测歌手')
+  expect(screen.getByLabelText('曲名')).toHaveValue('')
+  fireEvent.click(screen.getByText('采用曲名'))
+  expect(screen.getByLabelText('曲名')).toHaveValue('推测曲名')
+  fireEvent.click(screen.getByText('恢复原标签'))
+  expect(screen.getByLabelText('曲名')).toHaveValue('')
+  expect(screen.getByLabelText('歌手')).toHaveValue('')
+  expect(httpClient).toHaveBeenCalledTimes(2)
+})
+
+it('filters original metadata and blocks duplicate imports', async () => {
+  mockLibrary([source, copied])
+  render(<Studio />)
+  fireEvent.click(await screen.findByText('缺封面 1'))
+  expect(screen.getByText('小雨')).toBeInTheDocument()
+  expect(screen.queryByText('晴天')).toBeNull()
+  fireEvent.click(screen.getByText('缺歌词 1'))
+  expect(screen.queryByText('小雨')).toBeNull()
+  expect(screen.getByText('晴天').closest('[role="button"]')).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  )
+  fireEvent.click(screen.getByText('全部 2'))
+  fireEvent.change(screen.getByLabelText('搜索曲目'), {
+    target: { value: 'test DEMO/小雨' },
+  })
+  expect(screen.queryByText('晴天')).toBeNull()
+  expect(screen.getByText('小雨')).toBeInTheDocument()
+  expect(httpClient).toHaveBeenCalledTimes(2)
+})
+
+it('queries only on demand and writes only the chosen fields to a copy', async () => {
+  mockLibrary([source])
+  render(<Studio />)
+  fireEvent.click(await screen.findByText('小雨'))
+  expect(httpClient).toHaveBeenCalledTimes(2)
+  httpClient
+    .mockResolvedValueOnce({
+      json: { candidates: [{ album: '天气', year: '2024', title: '小雨' }] },
+    })
+    .mockResolvedValueOnce({
+      json: { path: 'test/copy.flac', message: '完成复制' },
+    })
+
+  fireEvent.click(screen.getByText('查询匹配'))
+  fireEvent.click(await screen.findByText('采用'))
+  expect(httpClient).toHaveBeenNthCalledWith(
+    3,
+    '/studio/api/tracks/test-1/candidates',
+    expect.anything(),
+  )
+  fireEvent.change(screen.getByLabelText('曲序'), { target: { value: '1' } })
+  fireEvent.click(screen.getByText('导入整理库'))
+  expect(await screen.findByText('test/copy.flac')).toBeInTheDocument()
+  expect(httpClient).toHaveBeenCalledTimes(4)
+  const [url, options] = httpClient.mock.calls[3]
+  expect(url).toBe('/studio/api/tracks/test-1/import')
+  expect(options.method).toBe('POST')
+  expect(JSON.parse(options.body)).toEqual({
+    cover: false,
+    lyrics: false,
+    fields: {
+      title: '小雨',
+      artist: 'Test',
+      album: '天气',
+      albumArtist: '',
+      year: '2024',
+      track: '1',
+    },
+  })
+  fireEvent.click(screen.getByText('完成'))
+  expect(screen.queryByText('编辑标签')).toBeNull()
+})
+
+it('only previews by default and requires consent to process a batch', async () => {
+  mockLibrary([source])
+  render(<Studio />)
+  await waitFor(() =>
+    expect(screen.getByText('仅预览').closest('button')).toBeEnabled(),
+  )
+  fireEvent.click(screen.getByLabelText('自动补歌词'))
+  const job = {
+    scope: '全部',
+    status: 'done',
+    dryRun: true,
+    eligible: 1,
+    bytes: 2097152,
+  }
+  httpClient.mockResolvedValueOnce({ json: job })
+  fireEvent.click(screen.getByText('仅预览'))
+  expect(await screen.findByText(/预计源文件大小.*2 MB/)).toBeInTheDocument()
+  const expected = {
+    scope: '全部',
+    dryRun: true,
+    onlyMissing: true,
+    lyrics: false,
+    cover: true,
+    tags: true,
+  }
+  expect(httpClient).toHaveBeenLastCalledWith(
+    '/studio/api/batch',
+    expect.objectContaining({ method: 'POST', body: expect.any(String) }),
+  )
+  expect(JSON.parse(httpClient.mock.calls[2][1].body)).toEqual(expected)
+  fireEvent.click(screen.getByText('批量执行…'))
+  const confirm = screen.getByText('确认执行').closest('button')
+  expect(confirm).toBeDisabled()
+  expect(httpClient).toHaveBeenCalledTimes(3)
+  fireEvent.click(screen.getByLabelText('同意在线查询并保存副本'))
+  httpClient.mockResolvedValueOnce({
+    json: { ...job, dryRun: false, imported: 1 },
+  })
+  fireEvent.click(confirm)
+  await waitFor(() => expect(httpClient).toHaveBeenCalledTimes(5))
+  expect(JSON.parse(httpClient.mock.calls[3][1].body)).toEqual({
+    ...expected,
+    dryRun: false,
+  })
+  expect(httpClient.mock.calls[4][0]).toBe('/studio/api/tracks')
+})
+
+it('restores and cancels an active job, disables read-only rows and flags partial indexing', async () => {
+  const job = { scope: '车载音乐', status: 'running', total: 10, processed: 4 }
+  mockLibrary([{ ...source, readonly: true }], { job, indexing: true })
+  render(<Studio />)
+  expect(await screen.findByText(/正在建立索引，当前列表/)).toBeInTheDocument()
+  expect(screen.getByText('仅播放').closest('[role="button"]')).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  )
+  expect(screen.getByLabelText('批量整理进度')).toHaveAttribute(
+    'aria-valuenow',
+    '40',
+  )
+  httpClient.mockResolvedValueOnce({
+    json: { ...job, status: 'cancelled', notes: ['缺少标签'] },
+  })
+  fireEvent.click(screen.getByText('取消任务'))
+  expect(await screen.findByText('缺少标签')).toBeInTheDocument()
+  expect(httpClient).toHaveBeenLastCalledWith(
+    '/studio/api/batch/cancel',
+    expect.objectContaining({ method: 'POST', body: '{}' }),
+  )
+  expect(httpClient).toHaveBeenCalledTimes(3)
+})

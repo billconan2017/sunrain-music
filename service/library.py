@@ -1,0 +1,291 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""File index and copy-only import. The original mounts are read-only."""
+import time
+import json
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import tempfile
+import threading
+from pathlib import Path
+
+import tagcore
+
+
+def segment(text, fallback):
+    name = re.sub(r'[\x00-\x1f\\/:*?"<>|]', '_', text).strip(' .')
+    name = name.encode('utf8')[:95].decode('utf8', 'ignore').strip(' .')
+    if not name or name.startswith(('#', '@')) or name.casefold() in {'con','prn','aux','nul'}:
+        return fallback
+    return name
+
+
+from indexer import index, identity, plain
+from identify import audio_db, choose, fill
+from localtags import album_key,hints,embedded,write_extras,suitable,proposed,norm
+from enrichment import enrich
+from exact import compare
+from extended import refine
+from localtags import embedded_lyrics
+
+
+class Library:
+    identity=staticmethod(identity)
+    def __init__(self, roots, out):
+        self.roots = {k:p.resolve(strict=True) for k,p in roots.items()}
+        self.out = out.resolve(strict=True)
+        self.imports = self.out / 'imports'
+        self.tmp = self.out / 'tmp'
+        for directory in (self.imports,self.tmp):
+            directory.mkdir(mode=0o750, exist_ok=True)
+            if directory.resolve() != directory:
+                raise RuntimeError('输出目录不能是链接')
+        if any(self.out.is_relative_to(r) or r.is_relative_to(self.out) for r in self.roots.values()):
+            raise RuntimeError('源目录与输出目录必须独立')
+        self.lock = threading.RLock()
+        self.items = {}
+        self.errors = 0
+        self.db = sqlite3.connect(self.out / 'catalog.sqlite3', check_same_thread=False)
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS tags (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS copies (id TEXT PRIMARY KEY, dest TEXT UNIQUE NOT NULL);
+        """)
+
+        self.cache=self.out/'stage-v2'
+        self.cache.mkdir(exist_ok=True)
+        self.view=self.out/'view'
+        self.view.mkdir(exist_ok=True)
+        if self.view.resolve()!=self.view or self.cache.resolve()!=self.cache:
+            raise RuntimeError('索引目录不能是链接')
+        self.db.execute('CREATE TABLE IF NOT EXISTS links (rel TEXT PRIMARY KEY, target TEXT NOT NULL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS merge (id TEXT PRIMARY KEY, winner TEXT NOT NULL)')
+        self.indexing=True
+        self.duplicates=self.originals=self.dedup_pending=0
+        self.artists={}
+        self.alternates={}
+        self.db.execute('CREATE TABLE IF NOT EXISTS saved_metadata (id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+        self.last=0
+        self.scanlock=threading.Lock()
+
+    def _publish(self,rel,src):
+        path=self.view/rel
+        if path.parent.resolve()!=path.parent or not path.parent.is_relative_to(self.view):
+            raise ValueError('展示目录无效')
+        if path.is_symlink() and os.readlink(path)==str(src):return
+        if path.is_symlink():
+            target=self.db.execute('SELECT target FROM links WHERE rel=?',(str(rel),)).fetchone()
+            if not target or os.readlink(path)!=target[0]:raise FileExistsError
+        elif path.exists():raise FileExistsError
+        path.parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.tmp) as tmp:
+            link=Path(tmp)/'link'
+            link.symlink_to(src)
+            os.replace(link,path)
+        self.db.execute('INSERT OR REPLACE INTO links VALUES(?,?)',(str(rel),str(src)))
+
+    def _show(self,key):
+        item,src,_=self.items[key]
+        op=self.db.execute('select dest from copies where id=?',(key,)).fetchone()
+        if op and (self.imports/op[0]).is_file():src=self.imports/op[0]
+        label,suffix=item['path'].split('/',1)
+        rel=Path('原曲库' if label=='已刮削' else label)/suffix
+        if item.get('extension')=='.wma':rel=rel.with_suffix('.wma')
+        self._publish(rel,src)
+        return str(rel)
+
+    def _apply(self,items,hidden,errors,pending):
+        albums={}
+        for t,p,_ in items.values():
+            a=album_key(t)
+            if a and t['cover']:albums.setdefault(a,p)
+        visible={k:entry for k,entry in items.items() if k not in hidden}
+        # A readable credit on another encoding is a stronger hint than a filename.
+        credits={}
+        alternates={}
+        for loser,winner in hidden.items():
+            t=hints(items[loser][0])
+            if t.get('cover') or t.get('lyrics'):
+                alternates.setdefault(winner,[]).append(items[loser])
+            if t['title'] and t['artist']:
+                credits.setdefault(winner,{})[norm(t['title']),norm(t['artist'])]=t
+        for winner,choices in credits.items():
+            if len(choices)!=1 or winner not in visible:continue
+            t=visible[winner][0]
+            known=hints(t)
+            ref=next(iter(choices.values()))
+            if all(not known[k] or norm(known[k])==norm(ref[k]) for k in ('title','artist')):
+                for k in ('title','artist'):
+                    if not known[k]:t['predicted'+k.capitalize()]=ref[k]
+        with self.lock, self.db:
+            self.items=visible
+            self.artists=albums
+            self.alternates=alternates
+            self.errors=errors
+            self.duplicates=len(hidden)
+            self.originals=len(items)
+            self.dedup_pending=len(pending)
+            self.db.execute('DELETE FROM merge')
+            self.db.executemany('INSERT INTO merge VALUES (?,?)',hidden.items())
+            active={self._show(k) for k in visible}
+            for item,src,root in visible.values():
+                for side in item.get('_adjacent',[]):
+                    label,suffix=item['path'].split('/',1)
+                    rel=Path('原曲库' if label=='已刮削' else label)/Path(suffix).parent/side
+                    if str(rel) not in active and plain(src.parent/side,root):
+                        self._publish(rel,src.parent/side)
+                        active.add(str(rel))
+            # Retire our own old display links only; never touch the targets.
+            for rel,target in self.db.execute('select rel,target from links').fetchall():
+                if rel in active:continue
+                p=self.view/rel
+                if p.parent.resolve()!=p.parent or not p.is_relative_to(self.view):continue
+                if p.is_symlink() and os.readlink(p)==target:
+                    p.unlink()
+                    self.db.execute('DELETE FROM links WHERE rel=?',(rel,))
+            self.last=time.monotonic()
+            self.indexing=False
+
+    def refresh(self,compute=False):
+        if not self.scanlock.acquire(False):return
+        self.indexing=True
+        try:
+            data,errors=index(self.roots,self.cache/'index.db')
+            if not data and errors:raise RuntimeError('无法读取源目录')
+            db=audio_db(self.cache/'fp.db')
+            try:
+                if compute:compare(data,db)
+                hidden,work=choose(data,db)
+                if not work:refine(data,db,hidden,compute)
+                self._apply(data,hidden,errors,work)
+                if compute and work:
+                    fill(db,work,1,lambda n:setattr(self,'dedup_pending',len(work)-n))
+                    hidden,work=choose(data,db)
+                    refine(data,db,hidden,True)
+                    self._apply(data,hidden,errors,work)
+            finally:db.close()
+        finally:
+            self.indexing=False
+            self.scanlock.release()
+
+    def listing(self):
+        with self.lock:
+            done={i for i,dest in self.db.execute('SELECT id,dest FROM copies') if (self.imports/dest).is_file()}
+            overrides=dict(self.db.execute('SELECT id,payload FROM saved_metadata'))
+            rows=[]
+            for k,(item,_,_) in self.items.items():
+                row=hints({key:v for key,v in item.items() if not key.startswith('_')})
+                row['imported']=k in done
+                if row['imported'] and k in overrides:
+                    row.update(json.loads(overrides[k]))
+                rows.append(row)
+            return dict(tracks=rows,errors=self.errors,indexing=self.indexing,
+                        duplicates=self.duplicates,originals=self.originals,dedupPending=self.dedup_pending)
+
+    def resolve(self,k,fields,cover,lyrics,tags):
+        item,_=self.lookup(k)
+        clean=hints(item)
+        clean.update({name:v.strip() for name,v in fields.items() if isinstance(v,str) and v.strip()})
+        clean=hints(clean)
+        original=clean
+        clean=proposed(clean,tags)
+        guessed={name:clean[name] for name in ('title','artist') if not original.get(name) and clean.get(name)}
+        art=None
+        text=''
+        for donor,p,base in self.alternates.get(k,[]):
+            if not p.is_file() or not plain(p,base) or identity(donor['path'],p.stat())!=donor['id']:continue
+            other=hints(donor)
+            if any(clean.get(f) and other.get(f) and norm(clean[f])!=norm(other[f]) for f in ('artist','title')):continue
+            if cover and not art and not item['cover'] and donor['cover'] and (
+                    not clean.get('album') or album_key(other)==album_key(clean)):
+                art=embedded(p,p.stat().st_mtime_ns)
+            if lyrics and not text and not item['lyrics'] and donor['lyrics'] and abs(donor['duration']-item['duration'])<.35:
+                text=embedded_lyrics(p)
+        art_source='本地同一录音' if art else '本地同歌手、同专辑'
+        if cover and not item.get('cover') and not art:
+            sibling=self.artists.get(album_key(clean))
+            if sibling:
+                try:art=embedded(sibling,sibling.stat().st_mtime_ns)
+                except OSError:pass
+        if suitable(clean):
+            result=enrich(clean,want_cover=bool(cover and not art),want_lyrics=bool(lyrics and not text),want_tags=tags)
+        else:
+            result={'fields':{},'sources':{},'lyrics':'','cover':None,'notes':['版本不明确、串烧或标签不全，跳过网络查询']}
+        if guessed:
+            if result['fields'] or result['lyrics']:
+                result['fields'].update(guessed)
+                result['sources']['identity']='本地线索与曲库时长复核'
+            else:
+                return dict(fields={},lyrics='',cover=None,sources={},notes=['候选歌手或曲名未通过在线复核'])
+        if art:
+            result['cover']=art
+            result['sources']['cover']=art_source
+        if text:
+            result['lyrics']=text
+            result['sources']['lyrics']='本地同一录音'
+        return result
+
+    def lookup(self,key):
+        with self.lock:
+            if key not in self.items:
+                raise KeyError(key)
+            info,src,root = self.items[key]
+            if not plain(src,root) or key != self.identity(info['path'],src.stat()):
+                raise ValueError('文件已变化，请稍后刷新')
+            return info,src
+
+    def copy(self,key,fields,art=None,lyrics=None):
+        with self.lock, self.db:
+            info,src = self.lookup(key)
+            if info.get('readonly'):raise ValueError('此格式仅支持播放')
+            prior = self.db.execute('SELECT dest FROM copies WHERE id=?',(key,)).fetchone()
+            if prior and (self.imports/prior[0]).exists():
+                raise FileExistsError
+            if shutil.disk_usage(self.tmp).free < src.stat().st_size + 128*1024**2:
+                raise ValueError('整理目录空间不足')
+            with tempfile.TemporaryDirectory(dir=self.tmp) as sandbox:
+                tmp = Path(sandbox)/('staged'+src.suffix.lower())
+                shutil.copyfile(src,tmp)
+                self.lookup(key)
+                original = tagcore.read_tags(tmp)
+                tagcore.write_tags(tmp,fields)
+                write_extras(tmp,art,lyrics)
+                new = tagcore.read_tags(tmp)
+                if (art and not new['cover']) or (lyrics and not new['lyrics']):
+                    raise ValueError('封面或歌词复核失败')
+                if abs(new['duration']-original['duration'])>1 or any(original[k] and not new[k] for k in ('cover','lyrics')):
+                    raise ValueError('校验失败，未发布副本')
+                for field in ('title','artist','album','albumArtist','track','year'):
+                    value = str(fields.get(field) or '').strip()
+                    if value and (value if field!='track' else str(int(value.split('/')[0]))) != new[field]:
+                        raise ValueError('写入后的标签校验失败：'+field)
+                artist = segment(new['artist'],'未知歌手')
+                album = segment(new['album'],'未分类专辑')
+                title = segment(new['title'],segment(src.stem,'未命名'))
+                parent = self.imports
+                for name in (segment(new['albumArtist'],artist),album):
+                    parent /= name
+                    parent.mkdir(mode=0o750,exist_ok=True)
+                    if parent.resolve() != parent or not parent.is_dir():
+                        raise ValueError('目录不可用')
+                dest = parent / (artist+' - '+title+tmp.suffix)
+                relative = dest.relative_to(self.imports).as_posix()
+                if dest.exists() or dest.is_symlink():
+                    raise FileExistsError
+                self.db.execute('INSERT INTO copies VALUES(?,?) ON CONFLICT(id) DO UPDATE SET dest=excluded.dest',(key,relative))
+                display={k:v for k,v in new.items() if k not in ('duration','cover','lyrics') and v}
+                display.update(cover=bool(info['cover'] or new['cover']),lyrics=bool(info['lyrics'] or new['lyrics']))
+                self.db.execute('INSERT OR REPLACE INTO saved_metadata VALUES(?,?)',(key,json.dumps(display)))
+                # Publish only the fully written private copy, never link to the source.
+                os.chmod(tmp,0o640)
+                with tmp.open('rb') as ready:
+                    os.fsync(ready.fileno())
+                os.link(tmp,dest)
+                try:
+                    self._show(key)
+                    self.db.commit()
+                except Exception:
+                    if not dest.is_symlink() and dest.samefile(tmp):dest.unlink()
+                    raise
+                return relative

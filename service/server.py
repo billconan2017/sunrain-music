@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Single LAN endpoint. Music writes go only to a separate private staging library."""
+import asyncio
+import json
+import contextlib
+import re
+import time
+from pathlib import Path
+
+from aiohttp import web, ClientSession, ClientTimeout, ClientError, DummyCookieJar
+from yarl import URL
+from library import Library
+from batch import Batch
+from indexer import ROOTS
+from localtags import hints
+from tagcore import search_tags
+
+BACKEND = 'http://player:4533'
+BUILD = Path('/app/ui')
+BEARER = 'X-ND-Authorization'
+NO_STORE = {'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}
+CAP = asyncio.Semaphore(2)
+REFRESH = asyncio.Lock()
+last_load = 0.0
+
+
+def failed(status, message):
+    return web.json_response({'error':message, 'message':message}, status=status, headers=NO_STORE)
+
+
+async def studio(req):
+    global last_load
+    token = req.headers.get(BEARER, '')
+    if not token.startswith('Bearer ') or len(token)>6000:
+        return failed(401,'请先登录')
+    if req.headers.get('Sec-Fetch-Site') == 'cross-site':
+        return failed(403,'请从本机音乐管理页面打开')
+    try:
+        async with req.app['session'].get(BACKEND+'/api/library',headers={BEARER:token,'Accept-Encoding':'identity'},
+                    allow_redirects=False,timeout=ClientTimeout(total=8)) as resp:
+            if resp.status == 401:
+                return failed(401,'登录已过期')
+            if resp.status != 200 or not isinstance(await resp.json(),list):
+                return failed(403,'仅管理员可整理歌曲')
+            headers = dict(NO_STORE)
+            if resp.headers.get(BEARER):
+                headers[BEARER] = resp.headers[BEARER]
+    except (ClientError, TimeoutError, ValueError) as exc:
+        print('Admin check:',type(exc).__name__,flush=True)
+        return failed(503,'播放端尚未就绪，请稍后刷新')
+    lib=req.app['lib']
+    key=req.match_info.get('key')
+    run=asyncio.to_thread
+    try:
+        job=req.app['batch']
+        if req.path.endswith('/batch/cancel'):
+            data=job.cancel()
+        elif req.path.endswith('/batch'):
+            if req.method=='GET':
+                data=job.get()
+            elif req.content_type!='application/json':
+                return failed(415,'需要 JSON')
+            else:
+                data=job.start(await req.json())
+        elif not key:
+            if not job.busy() and not lib.indexing and time.monotonic()-lib.last>75:
+                req.app['refresh'].set()
+            data=await run(lib.listing)
+        elif req.method=='GET':
+            item,_=await run(lib.lookup,key)
+            item=hints(item)
+            async with CAP:
+                candidates=await run(search_tags,item['title'],item['artist'])
+            data={'candidates':candidates}
+        else:
+            if req.content_type!='application/json':
+                return failed(415,'请使用 JSON 提交')
+            body=await req.json()
+            fields=body.get('fields') if isinstance(body,dict) else None
+            if not isinstance(fields,dict) or not set(fields).issubset({'artist','album','title','track','albumArtist','year'}):
+                return failed(400,'标签格式不正确')
+            if any(not isinstance(val,str) or len(val)>512 for val in fields.values()):
+                return failed(400,'标签长度或格式无效')
+            if job.busy() or lib.dedup_pending or lib.indexing:
+                return failed(409,'正在检查曲库或运行批量任务，请稍后导入')
+            art=lyr=None
+            extra=''
+            if body.get('cover') is True or body.get('lyrics') is True:
+                async with CAP:
+                    add=await run(lib.resolve,key,fields,body.get('cover') is True,body.get('lyrics') is True,False)
+                art,lyr=add['cover'],add['lyrics']
+                extra=' '.join(add['notes'])
+                if art:extra+=' 已补封面。'
+                if lyr:extra+=' 已补歌词。'
+            result=await run(lib.copy,key,fields,art,lyr)
+            data={'path':result,'message':'已保存副本，扫描后播放器只展示整理后的版本。'+extra}
+        return web.json_response(data,headers=headers)
+    except KeyError:
+        return failed(404,'曲目不存在，请刷新列表')
+    except FileExistsError:
+        return failed(409,'已整理或目标同名，未覆盖任何文件')
+    except ValueError as error:
+        return failed(400,str(error)[:120])
+    except OSError:
+        return failed(500,'文件无法读写，请确认测试目录和磁盘空间')
+    except Exception as exc:
+        print('Studio error:',type(exc).__name__,flush=True)
+        return failed(500,'本次操作未完成，请检查文件格式')
+
+
+async def index(req):
+    # Use the original dynamic configuration and native first-login flow.
+    async with req.app['session'].get(BACKEND+'/app/',allow_redirects=False,
+             headers={'Accept-Encoding':'identity'},timeout=ClientTimeout(total=8)) as upstream:
+        if upstream.status!=200:
+            raise web.HTTPServiceUnavailable()
+        original=await upstream.text()
+    template=(BUILD/'index.html').read_text(encoding='utf-8')
+    for var in ('APP_CONFIG','SHARE_INFO'):
+        pattern = r'<script>\s*window\.__'+var+r'__\s*=.*?</script>'
+        part=re.search(pattern,original,re.S)
+        if not part or not re.search(pattern,template,re.S):
+            raise web.HTTPServiceUnavailable(text='前端与播放内核模板不一致')
+        template=re.sub(pattern,lambda _:part[0],template,flags=re.S)
+    template=re.sub(r'{{\s*\.Version\s*}}','0.58.0',template)
+    template=re.sub(r'{{\s*\.Share\w+\s*}}','',template)
+    return web.Response(text=template,content_type='text/html',headers=NO_STORE)
+
+
+async def handler(req):
+    if req.path in ('/android','/android/Sunrain-Music.apk') and req.method in ('GET','HEAD'):
+        apk=Path('/store/Sunrain-Music-0.2.0.apk')
+        if apk.is_symlink() or not apk.is_file():raise web.HTTPNotFound()
+        return web.FileResponse(apk,headers={'Content-Type':'application/vnd.android.package-archive',
+            'Content-Disposition':'attachment; filename="Sunrain-Music-0.2.0.apk"','Cache-Control':'no-cache'})
+    if req.path in ('/','/app','/app/index.html'):
+        raise web.HTTPFound('/app/')
+    if req.path=='/app/':
+        return await index(req)
+    if req.path.startswith('/app/'):
+        target=(BUILD / req.path[5:]).resolve()
+        if not target.is_relative_to(BUILD) or not target.is_file() or target.name=='index.html':
+            raise web.HTTPNotFound()
+        return web.FileResponse(target,headers={'Cache-Control':'no-cache' if target.suffix in ('.js','.html','.webmanifest') else 'public,max-age=3600'})
+    if not req.path.startswith(('/api/','/auth/','/rest/','/backgrounds/','/share/','/public/')) and req.path!='/ping':
+        raise web.HTTPNotFound()
+    # The isolated player is initialized before exposing this service.
+    if req.path.rstrip('/').casefold() == '/auth/createadmin':
+        raise web.HTTPForbidden()
+    allowed={'accept','accept-language','content-type','range','if-range','if-modified-since','if-none-match',
+             'authorization','x-nd-authorization','x-nd-client-unique-id','user-agent','last-event-id'}
+    hdr={k:v for k,v in req.headers.items() if k.lower() in allowed}
+    hdr['Accept-Encoding']='identity'
+    body=await req.read() if req.can_read_body else None
+    uri=URL(BACKEND+req.raw_path,encoded=True)
+    if uri.origin()!=URL(BACKEND):
+        raise web.HTTPBadRequest()
+    async with req.app['session'].request(req.method,uri,headers=hdr,data=body,allow_redirects=False) as upstream:
+        bypass={'transfer-encoding','connection','keep-alive','upgrade','proxy-authenticate','trailer',
+                'access-control-allow-origin','access-control-allow-credentials','set-cookie'}
+        headers={k:v for k,v in upstream.headers.items() if k.lower() not in bypass}
+        if req.path.startswith(('/auth/','/api/')):
+            headers.update(NO_STORE)
+        out=web.StreamResponse(status=upstream.status,headers=headers)
+        try:
+            await out.prepare(req)
+            async for part in upstream.content.iter_any():
+                await out.write(part)
+            await out.write_eof()
+        except (ConnectionResetError,BrokenPipeError,asyncio.CancelledError):
+            upstream.close()
+        return out
+
+
+async def health(_):
+    return web.json_response({'status':'ok'})
+
+
+async def index_loop(app):
+    while True:
+        app['refresh'].clear()
+        try:
+            if not app['batch'].busy():
+                await asyncio.to_thread(app['lib'].refresh,True)
+                app['batch'].resume()
+        except Exception as exc:
+            print('Scan error',type(exc).__name__,flush=True)
+        try:await asyncio.wait_for(app['refresh'].wait(),timeout=900)
+        except asyncio.TimeoutError:pass
+
+
+async def lifetime(app):
+    app['lib']=Library(ROOTS,Path('/store'))
+    app['batch']=Batch(app['lib'])
+    app['refresh']=asyncio.Event()
+    async with ClientSession(cookie_jar=DummyCookieJar(),auto_decompress=False,trust_env=False,
+                             timeout=ClientTimeout(total=None,sock_connect=8)) as session:
+        app['session']=session
+        task=asyncio.create_task(index_loop(app))
+        yield
+        app['batch'].stop.set()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):await task
+
+
+@web.middleware
+async def handle_failure(req,handler):
+    try:
+        return await handler(req)
+    except (ClientError,TimeoutError):
+        return failed(502,'播放服务尚未就绪')
+
+
+if __name__=='__main__':
+    app=web.Application(middlewares=[handle_failure],client_max_size=1024*1024)
+    app.cleanup_ctx.append(lifetime)
+    app.router.add_get('/studio/health',health)
+    app.router.add_get('/studio/api/batch',studio,allow_head=False)
+    app.router.add_post('/studio/api/batch',studio)
+    app.router.add_post('/studio/api/batch/cancel',studio)
+    app.router.add_get('/studio/api/tracks',studio,allow_head=False)
+    app.router.add_get('/studio/api/tracks/{key}/candidates',studio,allow_head=False)
+    app.router.add_post('/studio/api/tracks/{key}/import',studio)
+    app.router.add_route('*','/{path:.*}',handler)
+    web.run_app(app,host='0.0.0.0',port=8080,access_log=None,handler_cancellation=True)

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="night">#091725</color>
+    <style name="Sunrain" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/night</item>
+        <item name="android:statusBarColor">@color/night</item>
+        <item name="android:navigationBarColor">@color/night</item>
+        <item name="android:colorAccent">#72E4CF</item>
+        <item name="android:colorPrimary">#173747</item>
+        <item name="android:colorBackground">@color/night</item>
+        <item name="android:colorControlActivated">#72E4CF</item>
+        <item name="android:colorControlNormal">#9BAFBE</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
