@@ -1183,6 +1183,26 @@ function renderPlayer(st) {
   fill($('#seek'), duration ? (1000 * st.current) / duration : 0)
   syncWords()
 }
+function centerLine(verse, node, instant = false) {
+  if (!following || !node || !verse.clientHeight) return
+  verse.scrollTo?.({
+    top: node.offsetTop - (verse.clientHeight - node.offsetHeight) / 2,
+    behavior:
+      instant || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        ? 'instant'
+        : 'smooth',
+  })
+}
+// Rotation, browser zoom and expanding credits can reflow lyrics without a
+// timestamp change. Keep the current line in view even when paused.
+function refocusLine() {
+  const verse = $('#verse')
+  if (!$('#full').hidden && synced && !verse.hidden && following)
+    centerLine(verse, verse.querySelector('.active'), true)
+}
+if (typeof ResizeObserver !== 'undefined')
+  new ResizeObserver(refocusLine).observe($('#verse'))
+else window.addEventListener('resize', refocusLine)
 function syncWords() {
   if ($('#full').hidden || !synced || !lyricLines.length) return
   const now = player.getState().current + lyricOffset / 1000
@@ -1199,14 +1219,7 @@ function syncWords() {
   const node = verse.children[target]
   if (node) {
     node.classList.add('active')
-    if (!following) return
-    const top = node.offsetTop - (verse.clientHeight - node.offsetHeight) / 2
-    verse.scrollTo?.({
-      top,
-      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-        ? 'instant'
-        : 'smooth',
-    })
+    centerLine(verse, node)
   }
 }
 function details(x) {
