@@ -1,0 +1,135 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>曲目审核 · Sunrain Music</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="review.css">
+  <script defer src="review.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-reset" viewBox="0 0 24 24"><path d="M4 5v6h6M4.3 10A8.2 8.2 0 1 1 5 16"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.6"/><path d="m15 15 5 5"/></symbol>
+    <symbol id="icon-filter" viewBox="0 0 24 24"><path d="M3 7h4m5 0h9M3 17h10m5 0h3M7 5h5v4H7zM13 15h5v4h-5z"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-prev" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="icon-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="icon-reject" viewBox="0 0 24 24"><path d="M4 10h11a5.5 5.5 0 0 1 0 11H9M10 4l-6 6 6 6"/></symbol>
+    <symbol id="icon-rematch" viewBox="0 0 24 24"><path d="M3 9a9 9 0 0 1 15-3l2.5 3M21 4v5h-5M21 15a9 9 0 0 1-15 3l-2.5-3M3 20v-5h5"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+  </svg>
+  <header class="mast">
+    <div class="wrap">
+      <div class="wordmark">
+        <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
+          <rect width="40" height="40" rx="12" fill="#0e5345"/>
+          <path d="M8 22v-5m6 10V12m6 20V8m6 19V12m6 10v-5" stroke="#d1efcd" stroke-width="3.4" stroke-linecap="round"/>
+        </svg>
+        Sunrain Music <span>管理端</span>
+      </div>
+      <span class="demo">离线演示</span>
+      <button id="reset" class="quiet"><svg class="i"><use href="#icon-reset"/></svg>重置演示</button>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="intro">
+      <div>
+        <h1>曲目审核</h1>
+        <p>曲目与匹配结果均为虚构。操作仅在本页模拟，刷新即重置。</p>
+      </div>
+      <div class="progress">
+        <p>审核进度 <strong id="done"></strong></p>
+        <progress id="progress" aria-label="审核进度"></progress>
+      </div>
+    </div>
+    <div class="work">
+      <section id="queue" aria-label="审核列表">
+        <nav id="tabs" aria-label="审核状态"></nav>
+        <div class="filters">
+          <label class="search">
+            <svg class="i"><use href="#icon-search"/></svg>
+            <input id="query" type="search" placeholder="搜索曲目、歌手或专辑" aria-label="搜索曲目、歌手或专辑" autocomplete="off">
+          </label>
+          <label class="filter">
+            <svg class="i"><use href="#icon-filter"/></svg>
+            <select id="filter" aria-label="筛选原始问题">
+              <option value="">全部问题</option>
+              <option>标签缺失</option>
+              <option>版本冲突</option>
+              <option>低匹配度</option>
+            </select>
+            <svg class="i"><use href="#icon-down"/></svg>
+          </label>
+        </div>
+        <div class="line head" aria-hidden="true"><span>#</span><span>曲目 / 歌手</span><span id="column">问题</span><span>时长</span></div>
+        <div id="list" aria-label="曲目"></div>
+        <div class="empty" id="empty" hidden>
+          <strong>没有符合条件的曲目</strong>
+          <button class="quiet" id="clear">查看全部曲目</button>
+        </div>
+        <p class="summary" id="summary" role="status"></p>
+      </section>
+      <section id="detail" aria-label="曲目详情" tabindex="-1">
+        <div class="top">
+          <button id="back" class="quiet"><svg class="i"><use href="#icon-prev"/></svg>列表</button>
+          <h2>审核详情</h2>
+          <span id="position"></span>
+          <button class="square" id="prev" aria-label="上一首"><svg class="i"><use href="#icon-prev"/></svg></button>
+          <button class="square" id="next" aria-label="下一首"><svg class="i"><use href="#icon-next"/></svg></button>
+        </div>
+        <div class="empty" id="placeholder" hidden>从列表中选择曲目进行审核</div>
+        <div id="inspector">
+          <div class="record">
+            <div id="art"></div>
+            <div class="meta">
+              <span id="badge"></span>
+              <h3 id="track"></h3>
+              <p id="artist"></p>
+              <small id="file"></small>
+            </div>
+          </div>
+          <div class="match">
+            <strong id="confidence"></strong>
+            <small id="edition"></small>
+            <button class="quiet" id="rematch"><svg class="i"><use href="#icon-rematch"/></svg>模拟重配</button>
+          </div>
+          <form id="review" autocomplete="off">
+            <div class="matrix heading"><span>字段</span><span>原值</span><span id="destination">候选值 · 可编辑</span></div>
+            <div id="fields"></div>
+            <p id="tip"></p>
+            <p id="reason" hidden></p>
+            <div id="actions">
+              <button type="button" class="secondary" id="reject"><svg class="i"><use href="#icon-reject"/></svg>退回</button>
+              <button type="submit" class="primary" id="approve"><svg class="i"><use href="#icon-check"/></svg>通过并查看下一首</button>
+              <button type="button" class="secondary" id="reopen" hidden>重新审核</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </div>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="confirm" method="dialog">
+      <h2 id="dialog-title"></h2>
+      <p id="dialog-description"></p>
+      <label id="reason-box">退回原因
+        <textarea id="reason-input" rows="3" maxlength="160" placeholder="如：需要确认录音室版或现场版"></textarea>
+      </label>
+      <div class="buttons">
+        <button type="button" class="secondary" id="cancel" autofocus>取消</button>
+        <button class="primary" id="commit"></button>
+      </div>
+    </form>
+  </dialog>
+  <div id="toast" hidden>
+    <span role="status" id="message"></span>
+    <button id="dismiss" aria-label="关闭提示"><svg class="i"><use href="#icon-close"/></svg></button>
+  </div>
+</body>
+</html>
