@@ -62,6 +62,16 @@
     <string name="no_lyrics">No lyrics for this song</string>
     <string name="failed_lyrics">Could not load lyrics. Switch to the cover and back to retry.</string>
     <string name="buffering">Buffering…</string>
+    <string name="recovering">Reconnecting audio…</string>
+    <string name="composer">Composer · %1$s</string>
+    <string name="album_credit">Album · %1$s</string>
+    <string name="album_artist">Album artist · %1$s</string>
+    <string name="song_info">Track details</string>
+    <string name="car_allow">Allow Android Auto to browse music</string>
+    <string name="car_prompt">Passengers can browse and play songs, favorites and shuffled tracks from this account through Android Auto. Set this up while parked. Signing out revokes access.</string>
+    <string name="car_on">Access granted. Reconnect Android Auto.</string>
+    <string name="allow">Allow</string>
+    <string name="car_login">Park and sign in on your phone</string>
     <string name="converted">MP3 · Seeking unavailable</string>
     <string name="original">Original audio</string>
     <string name="pause">Pause</string>

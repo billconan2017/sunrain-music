@@ -89,7 +89,8 @@ class Curation(unittest.TestCase):
         self.lib.refresh()
         with patch.object(self.lib, 'copy') as copy, patch.object(self.lib, 'resolve') as resolve:
             state = self.execute(dryRun=True, scope='未刮削', cover=False, lyrics=False)
-        self.assertEqual((state['total'], state['processed'], state['eligible'], state['skipped']), (3, 3, 1, 2))
+        self.assertEqual((state['total'], state['processed'], state['eligible'], state['skipped']), (2, 2, 1, 1))
+        self.assertEqual(self.lib.listing()['reviewPending'], 1)
         self.assertEqual(state['bytes'], len(original))
         self.assertEqual(candidate.read_bytes(), original)
         self.assertFalse(list(self.lib.imports.iterdir()))
@@ -179,12 +180,13 @@ class Curation(unittest.TestCase):
         self.assertEqual(self.provider.call_args.args[0]['title'], '副本修复标题')
         with self.assertRaises(FileExistsError):
             self.lib.copy(key, dict(year='2024'))
-        # A new inode invalidates the import's previous correction.
+        # A replacement invalidates both the correction and the approval.
         replacement = self.lib.tmp / 'replacement.flac'
         replacement.write_bytes(dest.read_bytes())
         replacement.replace(dest)
         self.lib.refresh()
-        self.assertEqual(link.resolve(strict=True), dest)
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(self.lib.listing()['reviewPending'], 1)
         self.assertEqual(self.lib.listing()['tracks'][0]['title'], '已整理标题')
 
     def test_overlay_cache_tracks_atomic_replacement_and_rejects_symlinks(self):
@@ -351,7 +353,7 @@ class Curation(unittest.TestCase):
         resumed = self.execute()
         self.assertEqual((resumed['skipped'], resumed['imported']), (1, 2))
 
-    def test_candidate_credit_requires_match(self):
+    def test_candidate_credit_requires_admin_approval_before_batch(self):
         p=self.song('02.示例曲--甲乙',90,artist='')
         tags=FLAC(p)
         del tags['title']
@@ -359,7 +361,15 @@ class Curation(unittest.TestCase):
         self.lib.refresh()
         self.assertEqual(self.execute()['imported'],0)
         self.provider.return_value=answer(fields={'year':'2023'})
-        self.assertEqual(self.execute()['imported'],1)
+        self.assertEqual(self.execute()['imported'],0)
+        self.provider.assert_not_called()
+        row=self.lib.listing()['tracks'][0]
+        self.assertEqual(row['reviewStatus'],'pending')
+        proposed=self.lib.review_input(row['id'])
+        self.assertEqual((proposed['artist'],proposed['title']),('甲乙','示例曲'))
+        result=self.lib.review(row['id'],'approve',row['reviewVersion'],
+                               {k:proposed[k] for k in ('title','artist')})
+        self.assertTrue(result['published'])
         obj=FLAC(next(self.lib.imports.rglob('*.flac')))
         self.assertEqual((obj['artist'][0],obj['title'][0]),('甲乙','示例曲'))
 

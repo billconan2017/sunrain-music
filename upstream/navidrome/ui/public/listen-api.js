@@ -206,7 +206,16 @@ export async function albums(type = 'random', size = 16, offset = 0) {
 }
 
 export async function album(id) {
-  return items((await request('getAlbum', { id })).album?.song)
+  const album = (await request('getAlbum', { id })).album
+  return items(album?.song).map((song) => ({
+    ...song,
+    albumVersion: song.albumVersion || album.version,
+    albumArtist: song.albumArtist || album.displayArtist || album.artist,
+  }))
+}
+
+export async function song(id) {
+  return (await request('getSong', { id })).song || {}
 }
 
 export async function playlists() {
@@ -228,15 +237,22 @@ export async function favorites() {
 }
 
 export async function search(q) {
+  return (await searchLibrary(q)).songs
+}
+
+export async function searchLibrary(q) {
   const query = String(q ?? '').trim()
-  if (!query) return []
+  if (!query) return { songs: [], albums: [] }
   const result = await request('search3', {
     query,
     artistCount: 0,
-    albumCount: 0,
+    albumCount: 12,
     songCount: 100,
   })
-  return items(result.searchResult3?.song)
+  return {
+    songs: items(result.searchResult3?.song),
+    albums: items(result.searchResult3?.album),
+  }
 }
 
 export async function star(id, liked) {
@@ -301,9 +317,10 @@ export async function lyrics(song) {
   const offset = Number(version.offset) || 0
   return version.line
     .map((line) => ({
-      time: Number.isFinite(line.start)
-        ? Math.max(0, (line.start - offset) / 1000)
-        : null,
+      time:
+        version.synced !== false && Number.isFinite(line.start)
+          ? Math.max(0, (line.start - offset) / 1000)
+          : null,
       text: String(line.value || '').trim(),
     }))
     .filter((line) => line.text)

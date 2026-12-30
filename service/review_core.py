@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Standalone review prototype. No storage, provider calls, or file operations.
+"""Pure review rules. No storage, provider calls, or file operations.
 
 Create Review(track_id, audio_version, tags) from the current local recording.
 The caller supplies an opaque, nonempty version identifying that exact audio,
@@ -13,11 +13,13 @@ index rows with id and audio_version to publication() to obtain approved views.
 import re
 import unicodedata
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from types import MappingProxyType
 from typing import Mapping
 
 
 FIELDS = ('title', 'artist', 'album', 'albumArtist', 'composer', 'track', 'year')
+REQUIRED = ('title', 'artist')
 _PLACEHOLDER = re.compile(
     r'(?:unknown(?: artist| album| title| track| composer)?|untitled|'
     r'未知(?:歌手|艺术家|专辑|曲目|歌曲|作曲家?|歌名)?|未分类专辑|未命名|无标题|'
@@ -25,8 +27,10 @@ _PLACEHOLDER = re.compile(
 _HAN = re.compile(r'[\u3400-\u9fff]')
 
 
+@lru_cache(maxsize=32768)
 def _garbled(text):
-    if '�' in text or any(unicodedata.category(c) in {'Cc', 'Cs', 'Co'} for c in text):
+    if (re.search(r'�|锟斤拷|ï¿½|烫{3,}|屯{3,}', text)
+            or any(unicodedata.category(c) in {'Cc', 'Cs', 'Co', 'Cf'} for c in text)):
         return True
     # Require evidence of a reversible misreading. Non-ASCII alone is valid.
     for encoding in ('latin1', 'cp1252', 'gbk'):
@@ -54,7 +58,7 @@ def screen(tags):
     for key in FIELDS:
         raw = tags.get(key)
         if raw is None or isinstance(raw, str) and not raw.strip():
-            if key in ('title', 'artist'):
+            if key in REQUIRED:
                 issues[key] = 'missing'
             continue
         if not isinstance(raw, str):
@@ -66,7 +70,18 @@ def screen(tags):
             issues[key] = 'placeholder'
         elif '???' in text or _garbled(raw):
             issues[key] = 'garbled'
+        elif not any(c.isalnum() for c in text):
+            issues[key] = 'invalid'
+        elif (key == 'artist' and text.casefold() in ('群星', 'various artists')
+              or re.search(r'https?://|www\.|公众号|免费下载|加群|QQ\s*\d{5,}', text, re.I)):
+            issues[key] = 'placeholder'
     return issues
+
+
+def blocking(tags):
+    """Missing optional credits are harmless. Actual encoding corruption needs review."""
+    return {key: issue for key, issue in screen(tags).items()
+            if key in REQUIRED or (key in ('album','albumArtist','composer') and issue == 'garbled')}
 
 
 def _identifier(value):
@@ -100,7 +115,7 @@ class Review:
         if bool(self.candidate) != (self.status == 'candidate'):
             raise ValueError('Candidate and review status disagree')
         if self.status == 'approved':
-            if self.approved_version != self.audio_version or screen(self.tags):
+            if self.approved_version != self.audio_version or blocking(self.tags):
                 raise ValueError('Approval requires clean tags for this exact audio')
             if self.confirmed_recording_id is not None:
                 _identifier(self.confirmed_recording_id)

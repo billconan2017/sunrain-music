@@ -20,6 +20,13 @@ public final class PlaybackService extends Service {
     @Override public IBinder onBind(Intent intent) { return new Local(); }
 
     Library library;
+    CarBrowserService browser;
+    void setLibrary(Library value) {
+        if (value==library) return;
+        library=value;
+        if (browser!=null) browser.refresh();
+    }
+    MediaSession.Token token() { return session.getSessionToken(); }
     Runnable onChange;
     Item current;
     Bitmap artwork;
@@ -28,6 +35,9 @@ public final class PlaybackService extends Service {
     boolean playing, buffering, repeat, converted;
     private boolean resumeAfterFocus, ready, foreground, wantPlay;
     private int index;
+    private int attempts, resumePoint;
+    private boolean waitingToSeek;
+    private long stableSince;
     private volatile int revision;
     private List<Item> queue = Collections.emptyList();
     private MediaPlayer player;
@@ -55,12 +65,16 @@ public final class PlaybackService extends Service {
                     else if (playing || wantPlay) {
                         wantPlay = false;
                         resumeAfterFocus = true;
-                        if (playing && player != null) player.pause();
+                        if (playing && player != null) {
+                            try { player.pause(); } catch (IllegalStateException ignored) {}
+                        }
+                        cancelRecovery();
                         playing = false;
                         publish();
                     }
                 },main).build();
         session = new MediaSession(this,"Sunrain");
+        session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         session.setSessionActivity(openApp());
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { resume(); }
@@ -68,8 +82,14 @@ public final class PlaybackService extends Service {
             @Override public void onStop() { end(); }
             @Override public void onSkipToNext() { skip(1); }
             @Override public void onSkipToPrevious() { skip(-1); }
-            @Override public void onSeekTo(long position) { seek((int) position); }
+            @Override public void onSeekTo(long position) { seek((int)Math.min(Integer.MAX_VALUE,position)); }
+            @Override public void onFastForward() { seek(position()+15000); }
+            @Override public void onRewind() { seek(position()-15000); }
+            @Override public void onPlayFromMediaId(String mediaId, Bundle extras) {
+                if (browser!=null) browser.play(mediaId);
+            }
         },main);
+        idle();
         IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(unplugged,filter,Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(unplugged,filter);
@@ -116,11 +136,17 @@ public final class PlaybackService extends Service {
                 .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken())
                         .setShowActionsInCompactView(0,1,2)).build();
     }
+    private void idle() {
+        session.setPlaybackState(new PlaybackState.Builder().setActions(PlaybackState.ACTION_PLAY_FROM_MEDIA_ID)
+                .setState(PlaybackState.STATE_NONE,0,0).build());
+    }
     private void metadata() {
         MediaMetadata.Builder info = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE,Words.title(current))
                 .putString(MediaMetadata.METADATA_KEY_ARTIST,Words.artist(current))
                 .putString(MediaMetadata.METADATA_KEY_ALBUM,current.album)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST,current.albumArtist)
+                .putString(MediaMetadata.METADATA_KEY_COMPOSER,current.composer)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION,duration());
         if (artwork!=null) info.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,artwork);
         session.setMetadata(info.build());
@@ -131,13 +157,15 @@ public final class PlaybackService extends Service {
                 buffering ? PlaybackState.STATE_BUFFERING : playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
         long actions = PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE
                 |PlaybackState.ACTION_STOP|PlaybackState.ACTION_SKIP_TO_NEXT|PlaybackState.ACTION_SKIP_TO_PREVIOUS;
-        if (ready && !converted) actions |= PlaybackState.ACTION_SEEK_TO;
+        actions |= PlaybackState.ACTION_PLAY_FROM_MEDIA_ID;
+        if (seekable()) actions |= PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_FAST_FORWARD | PlaybackState.ACTION_REWIND;
         PlaybackState.Builder status = new PlaybackState.Builder().setActions(actions)
                 .setState(state,position(),playing ? 1f : 0f);
         if (errorId!=0) status.setErrorMessage(error());
         session.setPlaybackState(status.build());
         if (!foreground) {
-            startForeground(ID,notification());
+            try { startForeground(ID,notification()); }
+            catch (IllegalStateException | SecurityException denied) { end(); return; }
             foreground = true;
         } else getSystemService(NotificationManager.class).notify(ID,notification());
         if (onChange != null) onChange.run();
@@ -163,6 +191,7 @@ public final class PlaybackService extends Service {
     }
     private void select() {
         current = queue.get(index);
+        attempts=resumePoint=0;
         artwork = null;
         int ticket = ++revision;
         Item item = current;
@@ -188,6 +217,7 @@ public final class PlaybackService extends Service {
         buffering = true;
         metadata();
         publish();
+        if (current==null) return;
         MediaPlayer p = new MediaPlayer();
         player = p;
         try {
@@ -196,6 +226,13 @@ public final class PlaybackService extends Service {
             p.setOnPreparedListener(m -> {
                 if (m != player) return;
                 ready = true;
+                if (!mp3 && resumePoint>0) {
+                    waitingToSeek=true;
+                    try { m.seekTo(resumePoint,MediaPlayer.SEEK_CLOSEST_SYNC); }
+                    catch (IllegalStateException e) { failed(); }
+                    return;
+                }
+                main.removeCallbacks(timeout);
                 buffering = false;
                 metadata();
                 if (wantPlay) resume(); else publish();
@@ -203,25 +240,87 @@ public final class PlaybackService extends Service {
             p.setOnCompletionListener(m -> {
                 if (m != player) return;
                 playing = false;
-                if (repeat) select();
+                if (!wantPlay) { releasePlayer(); pause(); }
+                else if (repeat) select();
                 else if (index+1<queue.size()) skip(1);
                 else {
                     releasePlayer();
+                    resumePoint=0;
                     pause();
                 }
             });
             p.setOnErrorListener((m,what,extra) -> {
-                if (m == player) failed();
+                if (m == player) {
+                    if (extra==MediaPlayer.MEDIA_ERROR_IO || extra==MediaPlayer.MEDIA_ERROR_TIMED_OUT ||
+                            what==MediaPlayer.MEDIA_ERROR_SERVER_DIED) networkFailure();
+                    else failed();
+                }
                 return true;
             });
-            p.setOnSeekCompleteListener(m -> { if (m==player) publish(); });
+            p.setOnSeekCompleteListener(m -> {
+                if (m!=player) return;
+                main.removeCallbacks(timeout);
+                resumePoint=position();
+                if (waitingToSeek) {
+                    waitingToSeek=buffering=false;
+                    metadata();
+                    if (wantPlay) { resume(); return; }
+                }
+                publish();
+            });
+            p.setOnInfoListener((m,info,extra) -> {
+                if (m!=player || !ready || waitingToSeek) return false;
+                if (info==MediaPlayer.MEDIA_INFO_BUFFERING_START && playing) armTimeout();
+                else if (info==MediaPlayer.MEDIA_INFO_BUFFERING_END) main.removeCallbacks(timeout);
+                return false;
+            });
             p.setDataSource(this,android.net.Uri.parse(library.stream(current,mp3)),
                     Collections.singletonMap("android-allow-cross-domain-redirect","0"));
             p.prepareAsync();
-        } catch (Exception e) { failed(); }
+            armTimeout();
+        } catch (java.io.IOException e) { networkFailure(); }
+        catch (RuntimeException e) { failed(); }
+    }
+    // MediaPlayer can stop exposing position after an I/O error. Keep a main-thread
+    // checkpoint while playing. Do not restart a transcoded track from the beginning.
+    private final Runnable checkpoint = new Runnable() {
+        @Override public void run() {
+            if (!playing || !ready) return;
+            resumePoint=position();
+            if (SystemClock.elapsedRealtime()-stableSince>=30000) attempts=0;
+            main.postDelayed(this,1000);
+        }
+    };
+    private final Runnable reconnect = () -> {
+        if (wantPlay && current!=null && player==null) prepare(converted);
+    };
+    private final Runnable timeout = () -> {
+        if (wantPlay && player!=null) networkFailure();
+    };
+    private void armTimeout() {
+        main.removeCallbacks(timeout);
+        main.postDelayed(timeout,20000);
+    }
+    boolean recovering() { return buffering && attempts>0; }
+    private void cancelRecovery() {
+        main.removeCallbacks(reconnect);
+        main.removeCallbacks(timeout);
+        main.removeCallbacks(checkpoint);
+        buffering=false;
+    }
+    private void networkFailure() {
+        releasePlayer();
+        if (!wantPlay || attempts>=3 || (converted && resumePoint>0)) { failClosed(); return; }
+        buffering=true;
+        attempts++;
+        main.postDelayed(reconnect,attempts==1?1500:attempts==2?4000:9000);
+        publish();
     }
     private void failed() {
-        if (!converted && !ready) { prepare(true); return; }
+        if (!converted && !ready && resumePoint==0 && wantPlay) { prepare(true); return; }
+        failClosed();
+    }
+    private void failClosed() {
         releasePlayer();
         errorId = R.string.failed_playback;
         pause();
@@ -231,19 +330,34 @@ public final class PlaybackService extends Service {
         if (current == null) return;
         resumeAfterFocus = false;
         wantPlay = true;
-        if (player == null) { select(); return; }
-        if (!ready || playing) { publish(); return; }
+        if (player == null) {
+            if (recovering()) return;
+            attempts=0;
+            if (converted) resumePoint=0;
+            prepare(converted);
+            return;
+        }
+        if (!ready || waitingToSeek) { buffering=true; armTimeout(); publish(); return; }
+        if (playing) { publish(); return; }
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             errorId = R.string.focus_loss;
             wantPlay = false;
         } else {
-            try { player.start(); playing = true; errorId = 0; }
+            try {
+                player.start();
+                playing = true;
+                errorId = 0;
+                stableSince=SystemClock.elapsedRealtime();
+                main.removeCallbacks(checkpoint);
+                main.postDelayed(checkpoint,1000);
+            }
             catch (IllegalStateException e) { failed(); return; }
         }
         publish();
     }
     private void pause() {
         wantPlay = resumeAfterFocus = false;
+        cancelRecovery();
         if (playing && player != null) {
             try { player.pause(); } catch (IllegalStateException ignored) {}
         }
@@ -252,14 +366,17 @@ public final class PlaybackService extends Service {
         publish();
     }
     boolean requested() { return wantPlay; }
-    boolean seekable() { return ready && !converted; }
+    boolean seekable() { return ready && !converted && !waitingToSeek; }
     void seek(int ms) {
-        if (seekable()) player.seekTo(Math.max(0,ms),MediaPlayer.SEEK_CLOSEST_SYNC);
+        if (seekable()) try {
+            int end=duration();
+            player.seekTo(Math.max(0,end>0?Math.min(ms,end):ms),MediaPlayer.SEEK_CLOSEST_SYNC);
+        } catch (IllegalStateException ignored) {}
     }
     int position() {
-        if (ready) try { return Math.max(0,player.getCurrentPosition()); }
+        if (ready && !waitingToSeek) try { return Math.max(0,player.getCurrentPosition()); }
         catch (IllegalStateException ignored) {}
-        return 0;
+        return converted?0:resumePoint;
     }
     int duration() {
         if (ready) try {
@@ -269,7 +386,8 @@ public final class PlaybackService extends Service {
         return current == null ? 0 : current.duration * 1000;
     }
     private void releasePlayer() {
-        ready = playing = buffering = false;
+        cancelRecovery();
+        ready = playing = buffering = waitingToSeek = false;
         if (player != null) {
             MediaPlayer old = player;
             player = null;
@@ -283,6 +401,8 @@ public final class PlaybackService extends Service {
         audio.abandonAudioFocusRequest(focus);
         session.setActive(false);
         session.setMetadata(null);
+        idle();
+        attempts=resumePoint=0;
         queue = Collections.emptyList();
         current = null;
         artwork = null;

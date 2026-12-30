@@ -7,11 +7,11 @@
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
     <meta name="referrer" content="no-referrer" />
-    <meta name="theme-color" content="#fffdf9" />
+    <meta name="theme-color" content="#0d5646" />
     <title>Sunrain · 音乐</title>
     <link rel="icon" href="./favicon.ico" />
-    <link rel="stylesheet" href="./listen.css?v=035" />
-    <script type="module" src="./listen.js?v=035"></script>
+    <link rel="stylesheet" href="./listen.css?v=040a" />
+    <script type="module" src="./listen.js?v=040a"></script>
   </head>
   <body>
     <audio id="sound" preload="metadata"></audio>
@@ -58,7 +58,22 @@
         <div class="brand"></div>
         <nav id="menu"></nav>
         <section id="lists"></section>
-        <footer>
+        <footer hidden>
+          <small data-t="management"></small>
+          <a
+            id="review"
+            href="./review.html"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+          ></a>
+          <a
+            id="manage"
+            href="./#/studio"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+          ></a>
           <a
             id="accounts"
             href="./accounts.html"
@@ -66,14 +81,12 @@
             rel="noopener"
             hidden
           ></a>
-          <a id="manage" href="./#/studio" target="_blank" rel="noopener"></a>
-          <a id="classic" href="./#/" target="_blank" rel="noopener"></a>
         </footer>
       </aside>
       <main>
         <header>
           <button class="back" data-a="back"></button>
-          <form id="find">
+          <form id="find" role="search">
             <button id="loupe"></button
             ><input
               type="search"
@@ -83,20 +96,35 @@
             />
           </form>
           <div class="right">
+            <button
+              data-a="user"
+              id="adminMenu"
+              aria-controls="accountMenu"
+              data-t="management"
+              hidden
+            ></button>
             <button data-a="lang" class="switch"></button
-            ><button id="openUser" data-a="user"></button>
+            ><button
+              id="openUser"
+              data-a="user"
+              aria-controls="accountMenu"
+            ></button>
           </div>
           <div id="accountMenu" hidden>
             <span></span><button data-a="logout" data-t="logout"></button>
           </div>
         </header>
-        <div id="page"></div>
+        <div id="page" aria-busy="false"></div>
       </main>
       <section id="full" hidden>
         <div class="detail">
-          <button class="collapse" data-a="collapse"></button>
+          <div class="nowHead">
+            <button class="collapse" data-a="collapse"></button>
+            <strong data-t="full"></strong>
+            <button data-a="favNow" id="detailLike"></button>
+          </div>
           <div id="record"></div>
-          <div id="verse"></div>
+          <div id="verse" tabindex="0"></div>
         </div>
       </section>
       <div id="queue" hidden>
@@ -123,6 +151,7 @@
           ><input type="range" id="level" min="0" max="100" value="90" /><button
             data-a="queue"
             id="qToggle"
+            aria-controls="queue"
           ></button>
         </div>
       </section>

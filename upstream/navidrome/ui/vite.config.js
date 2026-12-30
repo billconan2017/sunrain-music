@@ -13,7 +13,7 @@ export default defineConfig({
       manifest: manifest(),
       strategies: 'injectManifest',
       injectManifest: {
-        globIgnores: ['**/index.html', '**/*.map'],
+        globIgnores: ['**/*.html', '**/*.map'],
         maximumFileSizeToCacheInBytes: 6500000,
       },
       srcDir: 'src',

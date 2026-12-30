@@ -43,12 +43,12 @@ class InPlace(unittest.TestCase):
             payload = b'\xff\xf8' + bytes(4096)
             path.write_bytes(header + payload)
         tagcore.write_tags(path, {'title': '曲名', 'artist': '歌手'})
+        path.chmod(0o640)
         self.lib.refresh()
         return path, self.lib.listing()['tracks'][0]['id'], payload
 
     def test_mp3_round_trip_rekeys_tracks_and_fingerprints(self):
         path, key, payload = self.song()
-        path.chmod(0o640)
         before = path.stat()
         db = library.audio_db(self.lib.cache/'fp.db')
         self.addCleanup(db.close)
@@ -90,6 +90,10 @@ class InPlace(unittest.TestCase):
         lrc.write_text('sidecar')
         self.lib.refresh()
         key = next(iter(self.lib.items))
+        # The external edit invalidates the previous approval.
+        row = self.lib.listing()['tracks'][0]
+        self.assertEqual(row['reviewStatus'], 'pending')
+        self.lib.review(key, 'approve', row['reviewVersion'])
         self.lib.copy(key, {'track': '3/12'}, artwork())
         self.assertTrue(self.lib.listing()['tracks'][0]['lyrics'])
         self.lib.copy(next(iter(self.lib.items)), {'album': '专辑'})

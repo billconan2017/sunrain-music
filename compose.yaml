@@ -32,7 +32,7 @@ services:
     networks: [private]
   music:
     build: .
-    image: ghcr.io/billconan2017/sunrain-music:${SUNRAIN_VERSION:-0.3.5}
+    image: ghcr.io/billconan2017/sunrain-music:${SUNRAIN_VERSION:-0.4.0}
     container_name: sunrain-music
     depends_on: [player]
     user: "${PUID:-1000}:${PGID:-1000}"
@@ -49,6 +49,7 @@ services:
       - '${INBOX_DIR:-./library/inbox}:/source/inbox:ro'
       - '${CAR_DIR:-./library/car}:/source/car:ro'
       - './studio:/store'
+      - './playback:/player-index:ro'
     read_only: true
     tmpfs:
       - /tmp:size=48M,noexec,nosuid,nodev

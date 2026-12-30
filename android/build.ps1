@@ -51,11 +51,14 @@ try {
     $options = 'package cn.sunrain.music; final class BuildOptions { static final String DEFAULT_SERVER="' + $DefaultServer + '"; }'
     [IO.File]::WriteAllText("$PSScriptRoot\$tmp\gen\BuildOptions.java",$options)
     $sources = (Get-ChildItem -Path 'src',"$tmp\gen" -Recurse -Filter '*.java').FullName
-    & "$bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$jar;$bt\core-lambda-stubs.jar" -d "$tmp\classes" $sources
+    # Open the stub archive in the local work tree. Some Windows JDKs cannot
+    # canonicalize an external SDK path when closing javac's ZIP filesystem.
+    Copy-Item -LiteralPath "$bt\core-lambda-stubs.jar" -Destination "$tmp\stubs.jar"
+    & "$bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$jar;$tmp\stubs.jar" -d "$tmp\classes" $sources
     & "$bin\jar.exe" cf "$tmp\app.jar" -C "$tmp\classes" .
     & "$bin\java.exe" -cp "$bt\lib\d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib $jar --output $tmp "$tmp\app.jar"
     $classes = & "$bt\dexdump.exe" -f "$tmp\classes.dex" | Select-String 'Class descriptor'
-    foreach ($className in "MainActivity","PlaybackService","Vault","Library","Skin","BuildOptions","Words") {
+    foreach ($className in "MainActivity","PlaybackService","CarBrowserService","Lyrics","LyricPane","Vault","Library","Skin","BuildOptions","Words") {
         if (!($classes -match "Lcn/sunrain/music/$className;")) { throw "Missing DEX class $className" }
     }
     # The allowlisted APK has a single DEX file. Fail closed on accidental embedded
@@ -72,7 +75,7 @@ try {
     & "$bt\aapt.exe" dump badging $out
     $entries = & "$bin\jar.exe" tf $out
     foreach ($entry in $entries) {
-        if ($entry -notmatch '^(AndroidManifest\.xml|classes\.dex|resources\.arsc|res/drawable(?:-v\d+)?/\w+\.xml|META-INF/(SUNRAIN\.(SF|RSA)|MANIFEST\.MF))$') {
+        if ($entry -notmatch '^(AndroidManifest\.xml|classes\.dex|resources\.arsc|res/xml/automotive_app_desc\.xml|res/drawable(?:-v\d+)?/\w+\.xml|META-INF/(SUNRAIN\.(SF|RSA)|MANIFEST\.MF))$') {
             throw "Unexpected APK file $entry"
         }
     }

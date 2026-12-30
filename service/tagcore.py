@@ -4,13 +4,14 @@ import re
 from urllib.request import HTTPRedirectHandler
 from mutagen.flac import FLAC
 from mutagen.mp3 import MP3
-from mutagen.id3 import TIT2, TPE1, TALB, TPE2, TRCK, TDRC
+from mutagen.id3 import TIT2, TPE1, TALB, TPE2, TRCK, TDRC, TCOM
 
 # Each column stores its Vorbis-comment key and ID3v2 frame constructor.
 SCHEMA = {
     'title': ('title', TIT2),
     'artist': ('artist', TPE1),
     'albumArtist': ('albumartist', TPE2),
+    'composer': ('composer', TCOM),
     'album': ('album', TALB),
     'track': ('tracknumber', TRCK),
     'year': ('date', TDRC),

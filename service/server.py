@@ -17,6 +17,8 @@ from indexer import ROOTS
 from localtags import hints
 from tagcore import search_tags
 from displaytags import display_prefix
+from playback_guard import guard_request, withdrawn
+from admin_review import review_request, validate_fields, GATE
 
 BACKEND = 'http://player:4533'
 BUILD = Path('/app/ui')
@@ -100,13 +102,21 @@ async def studio(req):
                 if not isinstance(options,dict) or options.get('inplace',False) is not lib.inplace:
                     return failed(409,'整理方式已变化，请刷新页面再确认')
                 data=job.start(options)
+        elif key and req.path.endswith(('/review','/preview')):
+            return await review_request(req,lib,job,key,headers)
         elif not key:
             if not job.busy() and not lib.indexing and time.monotonic()-lib.last>75:
                 req.app['refresh'].set()
             data=await run(lib.listing)
-        elif req.method=='GET':
-            item,_=await run(lib.lookup,key)
-            item=hints(item)
+        elif req.path.endswith('/candidates'):
+            item=hints(await run(lib.review_input,key))
+            if req.method=='POST':
+                if req.content_type!='application/json':
+                    return failed(415,'需要 JSON')
+                fields=validate_fields(await req.json())
+                item.update({k:v for k,v in fields.items() if v})
+            if not item['title']:
+                raise ValueError('请先填写曲名')
             async with CAP:
                 candidates=await run(search_tags,item['title'],item['artist'])
             data={'candidates':candidates}
@@ -117,10 +127,7 @@ async def studio(req):
             if not isinstance(body,dict) or body.get('inplace',False) is not lib.inplace:
                 return failed(409,'整理方式已变化，请刷新页面再确认')
             fields=body.get('fields') if isinstance(body,dict) else None
-            if not isinstance(fields,dict) or not set(fields).issubset({'artist','album','title','track','albumArtist','year'}):
-                return failed(400,'标签格式不正确')
-            if any(not isinstance(val,str) or len(val)>512 for val in fields.values()):
-                return failed(400,'标签长度或格式无效')
+            fields=validate_fields(fields)
             if job.busy() or lib.dedup_pending or lib.indexing:
                 return failed(409,'正在检查曲库或运行批量任务，请稍后保存' if lib.inplace else '正在检查曲库或运行批量任务，请稍后导入')
             art=lyr=None
@@ -173,19 +180,36 @@ async def index(req):
 
 async def handler(req):
     if req.path in ('/android','/android/Sunrain-Music.apk') and req.method in ('GET','HEAD'):
-        apk=Path('/store/Sunrain-Music-0.2.1.apk')
+        apk=Path('/store/Sunrain-Music-0.3.0.apk')
+        if not apk.exists():
+            apk=Path('/store/Sunrain-Music-0.2.1.apk')
         if not apk.exists():
             apk=Path('/store/Sunrain-Music-0.2.0.apk')
         if apk.is_symlink() or not apk.is_file():raise web.HTTPNotFound()
         return web.FileResponse(apk,headers={'Content-Type':'application/vnd.android.package-archive',
             'Content-Disposition':f'attachment; filename="{apk.name}"','Cache-Control':'no-cache'})
-    if req.path in ('/','/app','/app/index.html'):
+    if req.path=='/':
+        raise web.HTTPFound('/app/listen.html')
+    if req.path in ('/app','/app/index.html'):
         raise web.HTTPFound('/app/')
-    if req.path=='/app/':
-        return await index(req)
+    if req.path in ('/app/','/app/review.html','/app/accounts.html'):
+        if req.method not in ('GET','HEAD'):
+            raise web.HTTPMethodNotAllowed(req.method,['GET','HEAD'])
+        if not req.headers.get(BEARER):
+            return web.Response(text=GATE,content_type='text/html',headers=NO_STORE)
+        verified=await admin_headers(req)
+        if isinstance(verified,web.Response):
+            return verified
+        verified['X-Sunrain-Admin']='ok'
+        if req.path=='/app/':
+            page=await index(req)
+            page.headers.update(verified)
+            return page
+        return web.Response(body=(BUILD/req.path[5:]).read_bytes(),content_type='text/html',
+                            charset='utf-8',headers=verified)
     if req.path.startswith('/app/'):
         target=(BUILD / req.path[5:]).resolve()
-        if not target.is_relative_to(BUILD) or not target.is_file() or target.name=='index.html':
+        if not target.is_relative_to(BUILD) or not target.is_file() or target.name in ('index.html','accounts.html','review.html'):
             raise web.HTTPNotFound()
         return web.FileResponse(target,headers={'Cache-Control':'no-cache' if target.suffix in ('.js','.html','.webmanifest') else 'public,max-age=3600'})
     if not req.path.startswith(('/api/','/auth/','/rest/','/backgrounds/','/share/','/public/')) and req.path!='/ping':
@@ -198,6 +222,7 @@ async def handler(req):
     hdr={k:v for k,v in req.headers.items() if k.lower() in allowed}
     hdr['Accept-Encoding']='identity'
     body=await req.read() if req.can_read_body else None
+    await guard_request(req,body)
     uri=URL(BACKEND+req.raw_path,encoded=True)
     if uri.origin()!=URL(BACKEND):
         raise web.HTTPBadRequest()
@@ -207,7 +232,10 @@ async def handler(req):
         headers={k:v for k,v in upstream.headers.items() if k.lower() not in bypass}
         if req.path.startswith(('/auth/','/api/')):
             headers.update(NO_STORE)
-        prefix=await display_prefix(req,upstream,headers)
+        try:
+            prefix=await display_prefix(req,upstream,headers,withdrawn)
+        except (OSError,sqlite3.Error):
+            return failed(503,'播放索引暂不可用')
         out=web.StreamResponse(status=upstream.status,headers=headers)
         try:
             await out.prepare(req)
@@ -271,6 +299,9 @@ if __name__=='__main__':
     app.router.add_post('/studio/api/batch/cancel',studio)
     app.router.add_get('/studio/api/tracks',studio,allow_head=False)
     app.router.add_get('/studio/api/tracks/{key}/candidates',studio,allow_head=False)
+    app.router.add_post('/studio/api/tracks/{key}/candidates',studio)
+    app.router.add_get('/studio/api/tracks/{key}/preview',studio,allow_head=False)
+    app.router.add_post('/studio/api/tracks/{key}/review',studio)
     app.router.add_post('/studio/api/tracks/{key}/import',studio)
     app.router.add_route('*','/{path:.*}',handler)
     web.run_app(app,host='0.0.0.0',port=8080,access_log=None,handler_cancellation=True)

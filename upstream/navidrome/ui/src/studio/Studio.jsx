@@ -46,6 +46,16 @@ const useStyles = makeStyles(
       flexWrap: 'wrap',
       marginBottom: theme.spacing(1),
     },
+    review: {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      gap: theme.spacing(1),
+      padding: theme.spacing(1.5, 2),
+      marginBottom: theme.spacing(2),
+      borderLeft: `4px solid ${theme.palette.primary.main}`,
+    },
     dedup: {
       marginTop: theme.spacing(2),
       padding: theme.spacing(1.5, 2),
@@ -210,6 +220,7 @@ const TrackList = () => {
   const styles = useStyles()
   const { t, message } = useStudioText()
   const [tracks, setTracks] = useState([])
+  const [reviewPending, setReviewPending] = useState(0)
   const [inplace, setInplace] = useState(null)
   const [error, setError] = useState('')
   const [skipped, setSkipped] = useState(0)
@@ -231,7 +242,10 @@ const TrackList = () => {
       .then((result) => {
         if (signal.aborted) return
         setInplace(result.inplace === true)
-        setTracks(result.tracks || [])
+        const all = result.tracks || []
+        const published = all.filter((track) => track.published !== false)
+        setTracks(published)
+        setReviewPending(result.reviewPending ?? all.length - published.length)
         const { originals, duplicates, dedupPending } = result
         setDedup({ originals, duplicates, dedupPending })
         setIndexing(result.indexing)
@@ -276,6 +290,26 @@ const TrackList = () => {
           {t('refresh')}
         </Button>
       </div>
+      {inplace !== null && (
+        <Paper variant="outlined" className={styles.review}>
+          <div>
+            <Typography variant="subtitle1" component="h2">
+              {t('reviewPending', { smart_count: reviewPending })}
+            </Typography>
+            <Typography variant="body2" color="textSecondary">
+              {t('publishedOnly', { smart_count: tracks.length })}
+            </Typography>
+          </div>
+          <Button
+            component="a"
+            href="/app/review.html"
+            variant="contained"
+            color="primary"
+          >
+            {t('openReview')}
+          </Button>
+        </Paper>
+      )}
       {inplace === true && (
         <Alert severity="warning">{t('originalIntro')}</Alert>
       )}

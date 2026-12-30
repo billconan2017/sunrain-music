@@ -36,7 +36,7 @@ export const importTrack = (
   request(`/tracks/${encodeURIComponent(id)}/import`, {
     method: 'POST',
     body: JSON.stringify({
-      fields,
+      fields: { ...fields, composer: fields.composer?.trim() || undefined },
       cover,
       lyrics,
       ...(inplace && { inplace: true }),
@@ -54,6 +54,7 @@ export const fieldLabels = {
   artist: '歌手',
   album: '专辑',
   albumArtist: '专辑歌手',
+  composer: '作曲',
   year: '年份',
   track: '曲序',
 }
@@ -97,10 +98,12 @@ export const originalFilters = {
 export function searchTracks(tracks, query) {
   const terms = query.trim().toLowerCase().split(/\s+/)
   if (!terms[0]) return tracks
-  return tracks.filter(({ path, title, artist, album, albumArtist }) => {
-    const text = [title, artist, album, albumArtist, path]
-      .join(' ')
-      .toLowerCase()
-    return terms.every((term) => text.includes(term))
-  })
+  return tracks.filter(
+    ({ path, title, artist, album, albumArtist, composer }) => {
+      const text = [title, artist, album, albumArtist, composer, path]
+        .join(' ')
+        .toLowerCase()
+      return terms.every((term) => text.includes(term))
+    },
+  )
 }

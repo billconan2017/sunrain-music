@@ -36,17 +36,20 @@ public final class MainActivity extends Activity {
     private PlaybackService music;
     private volatile Library api;
     private boolean bound, opened, lyricMode, dragging, active;
-    private int pageId, lyricId;
+    private int pageId;
+    private volatile int lyricId;
     private boolean loading, hasMore;
     private Exception pageFailure;
-    private String lyricText;
-    private String query="", albumTitle="", lyricFor="";
+    private Lyrics lyricText;
+    private boolean lyricFailed;
+    private Item lyricFor;
+    private String query="", albumTitle="";
     private Section section=Section.TRACKS;
     private FrameLayout root, artworkBox;
     private LinearLayout home, player, mini, tabs;
     private TextView hint, footer, miniTitle, miniArtist, songTitle, songArtist, details, elapsed, total, queue,
-            words, lyricButton, repeat, albumBar;
-    private ScrollView lyrics;
+            credits, lyricButton, repeat, albumBar;
+    private LyricPane lyrics;
     private ImageButton miniToggle, bigToggle, clearSearch;
     private ProgressBar miniProgress;
     private ImageView miniArt, bigArt;
@@ -65,7 +68,8 @@ public final class MainActivity extends Activity {
                 Library saved = Vault.load(getApplicationContext());
                 post(() -> {
                     if (music == null) return;
-                    if (saved == null) login(); else library(saved);
+                    if (music.library!=null) library(music.library);
+                    else if (saved == null) login(); else library(saved);
                 });
             });
         }
@@ -286,6 +290,7 @@ public final class MainActivity extends Activity {
         if (lyricMode && opened) lyrics.post(() -> lyrics.scrollTo(0,lyricOffset));
     }
     private void login() {
+        CarBrowserService.setEnabled(this,false);
         login(BuildOptions.DEFAULT_SERVER,"","",true);
     }
     private void login(String address,String account,CharSequence draft,boolean keep) {
@@ -422,18 +427,31 @@ public final class MainActivity extends Activity {
                     pageId++; lyricId++;
                     api = null;
                     music.end();
-                    music.library = null;
+                    music.setLibrary(null);
                     music.repeat = false;
                     Vault.clear(this);
                     cache.evictAll();
                     section = Section.TRACKS;
-                    query = albumTitle = lyricFor = "";
+                    query = albumTitle = "";
+                    lyricFor = null;
+                    lyricFailed = false;
                     pageFailure = null;
                     lyricText = null;
                     items.clear();
                     home = player = null;
                     tintedCover = null;
                     login();
+                }).show();
+    }
+    private void carAccess() {
+        if (CarBrowserService.enabled(this)) {
+            CarBrowserService.setEnabled(this,false);
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(s(R.string.car_allow)).setMessage(s(R.string.car_prompt))
+                .setNegativeButton(s(R.string.cancel),null).setPositiveButton(s(R.string.allow),(d,i) -> {
+                    CarBrowserService.setEnabled(this,true);
+                    toast(s(R.string.car_on));
                 }).show();
     }
     private void studio() {
@@ -445,13 +463,15 @@ public final class MainActivity extends Activity {
         popup.getMenu().add(0,1,0,s(R.string.reload));
         if (music.current!=null) popup.getMenu().add(0,2,1,s(R.string.stop_player));
         popup.getMenu().add(0,4,2,s(R.string.language_picker));
-        popup.getMenu().add(0,3,3,s(R.string.change_server));
+        popup.getMenu().add(0,5,3,s(R.string.car_allow)).setCheckable(true).setChecked(CarBrowserService.enabled(this));
+        popup.getMenu().add(0,3,4,s(R.string.change_server));
         popup.setOnMenuItemClickListener(row -> {
             switch(row.getItemId()) {
                 case 1: select(section,query); break;
                 case 2: music.end(); break;
                 case 3: logout(); break;
                 case 4: switchLibraryLanguage(); break;
+                case 5: carAccess(); break;
             }
             return true;
         });
@@ -460,7 +480,7 @@ public final class MainActivity extends Activity {
     private void library(Library server) { library(server,false); }
     private void library(Library server,boolean keepPage) {
         api = server;
-        music.library = api;
+        music.setLibrary(api);
         root.removeAllViews();
         home = box(false);
         home.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -483,6 +503,14 @@ public final class MainActivity extends Activity {
         manage.setCompoundDrawablesRelative(null,null,glyph(R.drawable.external,MINT,16),null);
         manage.setCompoundDrawablePadding(dp(3));
         paint(manage,Color.TRANSPARENT,14);
+        manage.setVisibility(GONE);
+        requests.execute(() -> {
+            try {
+                if (server.currentAdmin()) post(() -> {
+                    if (api==server) manage.setVisibility(VISIBLE);
+                });
+            } catch (Exception ignored) { /* Hide the entry on an unverified session. */ }
+        });
         ImageButton settings = put(header,icon(R.drawable.more,s(R.string.more_options),() -> {}),48,48);
         settings.setOnClickListener(this::menu);
         gap(home,compact?0:8);
@@ -712,6 +740,7 @@ public final class MainActivity extends Activity {
         mini.setClipToOutline(true);
         LinearLayout row=put(mini,box(true),FILL,0,1);
         pad(row,10,0);
+        mini.setFocusable(true);
         mini.setOnClickListener(v -> expand(true));
         mini.setContentDescription(s(R.string.open_player));
         miniArt=put(row,art(13),52,52);
@@ -731,9 +760,14 @@ public final class MainActivity extends Activity {
     private void makePlayer() {
         player=box(false);
         tintPlayer(null);
-        player.setPadding(dp(20),dp(6),dp(20),dp(12));
+        int height=getResources().getConfiguration().screenHeightDp;
+        boolean wide=getResources().getConfiguration().orientation==
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+        boolean small=height<400;
+        int edge=wide?16:20;
+        player.setPadding(dp(edge),dp(small?0:6),dp(edge),dp(small?4:12));
         root.addView(player);
-        LinearLayout top=put(player,box(true),FILL,48);
+        LinearLayout top=put(player,box(true),FILL,wide && !small?58:48);
         put(top,icon(R.drawable.down,s(R.string.collapse),() -> expand(false)),48,48);
         LinearLayout title=put(top,box(true),0,FILL,1);
         title.setGravity(Gravity.CENTER);
@@ -744,47 +778,44 @@ public final class MainActivity extends Activity {
         paint(queue,Color.TRANSPARENT,18);
         put(top,languageButton(true,this::switchLibraryLanguage),46,46);
         put(top,icon(R.drawable.stop,s(R.string.stop_player),() -> music.end()),48,48);
-        boolean wide=getResources().getConfiguration().orientation==
-                android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         LinearLayout info=player;
         if (wide) {
             LinearLayout split=put(player,box(true),FILL,0,1);
             artworkBox=put(split,new FrameLayout(this),0,FILL,1);
-            put(split,new Space(this),14,1);
-            ScrollView right=put(split,new ScrollView(this),0,FILL,1.2f);
-            right.setFillViewport(true);
-            info=box(false);
-            right.addView(info);
+            put(split,new Space(this),16,1);
+            info=put(split,box(false),0,FILL,1.24f);
         } else artworkBox=put(player,new FrameLayout(this),FILL,0,1);
         bigArt=art(27);
         bigArt.setElevation(dp(12));
         bigArt.setForeground(surface(0,0,dp(27),0x36ffffff));
         artworkBox.addView(bigArt,new FrameLayout.LayoutParams(1,1,Gravity.CENTER));
+        ImageView cover=bigArt;
         artworkBox.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
-            int size=Math.min(dp(440),Math.min(r-l,b-t)-dp(30));
-            if (size>0 && bigArt.getLayoutParams().width!=size)
-                bigArt.setLayoutParams(new FrameLayout.LayoutParams(size,size,Gravity.CENTER));
+            int size=Math.min(dp(480),Math.min(r-l,b-t)-dp(wide?12:24));
+            if (size>0 && cover.getLayoutParams().width!=size)
+                cover.setLayoutParams(new FrameLayout.LayoutParams(size,size,Gravity.CENTER));
         });
-        lyrics=new ScrollView(this);
+        lyrics=new LyricPane(this,wide);
         artworkBox.addView(lyrics);
-        lyrics.setBackground(surface(0x48143444,0x1a214858,dp(24),0x1859baa8));
-        lyrics.setVerticalScrollBarEnabled(false);
-        words=text("",18,TEXT,false);
-        words.setGravity(Gravity.CENTER_HORIZONTAL);
-        words.setLineSpacing(dp(9),1.15f);
-        pad(words,12,26);
-        lyrics.addView(words);
+        bigArt.setFocusable(true);
         bigArt.setOnClickListener(v -> showLyrics(true));
         bigArt.setContentDescription(s(R.string.show_lyrics));
-        gap(info,8);
-        songTitle=put(info,line("",24,TEXT,true),FILL,WRAP);
-        gap(info,3);
-        songArtist=put(info,line("",15,DIM,false),FILL,WRAP);
-        details=put(info,text("",12,AMBER,false),FILL,34);
+        if (!small) gap(info,6);
+        // Only the credits scroll on short displays. The transport remains reachable.
+        ScrollView metadata=wide ? put(info,new ScrollView(this),FILL,0,1)
+                : put(info,new ScrollView(this),FILL,height<590?86:115);
+        metadata.setFillViewport(true);
+        LinearLayout labels=box(false);
+        metadata.addView(labels);
+        songTitle=put(labels,line("",wide && !small?28:23,TEXT,true),FILL,WRAP);
+        songArtist=put(labels,line("",wide?17:15,DIM,false),FILL,WRAP);
+        credits=put(labels,line("",wide?15:14,MINT,false),FILL,WRAP);
+        labels.setFocusable(true);
+        labels.setOnClickListener(v -> songInformation());
+        details=put(labels,text("",13,AMBER,false),FILL,WRAP);
         details.setMaxLines(2);
-        details.setAutoSizeTextTypeUniformWithConfiguration(10,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         lead(details,R.drawable.speaker,AMBER,15);
-        timeline=put(info,new SeekBar(this),FILL,40);
+        timeline=put(info,new SeekBar(this),FILL,small?36:48);
         timeline.setThumbTintList(ColorStateList.valueOf(MINT));
         timeline.setProgressTintList(ColorStateList.valueOf(MINT));
         timeline.setProgressBackgroundTintList(ColorStateList.valueOf(0xff2b424f));
@@ -802,26 +833,38 @@ public final class MainActivity extends Activity {
         elapsed.setFontFeatureSettings("tnum");
         total.setFontFeatureSettings("tnum");
         elapsed.setTextColor(MINT);
-        LinearLayout controls=put(info,box(true),FILL,86);
+        int toggleSize=small?58:wide?86:72;
+        int stepSize=small?54:wide?72:56;
+        LinearLayout controls=put(info,box(true),FILL,toggleSize+(small?4:14));
         controls.setGravity(Gravity.CENTER);
-        ImageButton prev=put(controls,icon(R.drawable.prev,s(R.string.previous),() -> music.skip(-1)),0,56,1);
-        prev.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        bigToggle=put(controls,icon(R.drawable.play,s(R.string.play),() -> music.toggle()),72,72);
+        put(controls,icon(R.drawable.prev,s(R.string.previous),() -> music.skip(-1)),0,stepSize,1);
+        bigToggle=put(controls,icon(R.drawable.play,s(R.string.play),() -> music.toggle()),toggleSize,toggleSize);
         pad(bigToggle,15,15);
-        accent(bigToggle,36);
+        accent(bigToggle,toggleSize/2);
         bigToggle.setElevation(dp(5));
         bigToggle.setColorFilter(INK);
-        put(controls,icon(R.drawable.next,s(R.string.next),() -> music.skip(1)),0,56,1);
-        gap(info,6);
-        LinearLayout modes=put(info,box(true),FILL,48);
+        put(controls,icon(R.drawable.next,s(R.string.next),() -> music.skip(1)),0,stepSize,1);
+        if (!small) gap(info,6);
+        int modeSize=wide && !small?56:48;
+        LinearLayout modes=put(info,box(true),FILL,modeSize);
         repeat=put(modes,button("",() -> {
             music.repeat=!music.repeat;
             updateRepeat();
-        }),0,48,1);
+        }),0,FILL,1);
         put(modes,new Space(this),12,1);
-        lyricButton=put(modes,button("",() -> showLyrics(!lyricMode)),0,48,1);
+        lyricButton=put(modes,button("",() -> showLyrics(!lyricMode)),0,FILL,1);
         for(TextView option:new TextView[]{repeat,lyricButton})
-            option.setAutoSizeTextTypeUniformWithConfiguration(11,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+            option.setAutoSizeTextTypeUniformWithConfiguration(11,wide?17:14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+    }
+    private void songInformation() {
+        if (music==null || music.current==null) return;
+        Item item=music.current;
+        StringBuilder lines=new StringBuilder(Words.title(item)).append("\n").append(Words.artist(item));
+        if (!item.album.isEmpty()) lines.append("\n\n").append(s(R.string.album_credit,item.album));
+        if (!item.albumArtist.isEmpty()) lines.append("\n").append(s(R.string.album_artist,item.albumArtist));
+        if (!item.composer.isEmpty()) lines.append("\n").append(s(R.string.composer,item.composer));
+        new AlertDialog.Builder(this).setTitle(s(R.string.song_info)).setMessage(lines.toString())
+                .setPositiveButton(s(R.string.close),null).show();
     }
     private void updateRepeat() {
         repeat.setText(music.repeat?s(R.string.repeat_one):s(R.string.in_order));
@@ -859,6 +902,17 @@ public final class MainActivity extends Activity {
     }
     private void expand(boolean show) {
         opened=show;
+        if (Build.VERSION.SDK_INT>=30) {
+            WindowInsetsController bars=getWindow().getInsetsController();
+            if (bars!=null) {
+                bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                if (show) bars.hide(WindowInsets.Type.systemBars()); else bars.show(WindowInsets.Type.systemBars());
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(show
+                    ? SYSTEM_UI_FLAG_IMMERSIVE_STICKY|SYSTEM_UI_FLAG_FULLSCREEN|SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    : SYSTEM_UI_FLAG_VISIBLE);
+        }
         player.setVisibility(show?VISIBLE:GONE);
         home.setVisibility(show?GONE:VISIBLE);
         if (show) {
@@ -868,6 +922,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void showLyrics(boolean show) {
+        boolean changed=lyricMode!=show;
         lyricMode=show;
         bigArt.setVisibility(show?GONE:VISIBLE);
         lyrics.setVisibility(show?VISIBLE:GONE);
@@ -878,42 +933,45 @@ public final class MainActivity extends Activity {
         lyricButton.setSelected(show);
         if (!show || music.current==null) return;
         Item song=music.current;
-        if (lyricFor.equals(song.id)) {
-            if (words.length()==0) displayLyrics();
+        if (lyricFor==song && !(changed && lyricFailed)) {
+            if (lyrics.getTag()!=song) displayLyrics();
             return;
         }
-        lyricFor=song.id;
+        lyricFor=song;
         lyricText=null;
+        lyricFailed=false;
         displayLyrics();
-        lyrics.scrollTo(0,0);
         int request=++lyricId;
         Library server=api;
         requests.execute(() -> {
-            try {
-                String body=server.lyrics(song);
-                post(() -> {
-                    if (request==lyricId && api==server) {
-                        lyricText=body;
-                        displayLyrics();
-                    }
-                });
-            } catch(Exception e) {
-                post(() -> {
-                    if (request==lyricId && api==server) {
-                        lyricFor="";
-                        words.setText(s(R.string.failed_lyrics));
-                    }
-                });
-            }
+            if (request!=lyricId || server!=api) return;
+            Lyrics loaded=null;
+            try { loaded=server.lyrics(song); } catch(Exception ignored) {}
+            Lyrics result=loaded;
+            post(() -> {
+                if (request!=lyricId || server!=api || music==null || music.current!=song) return;
+                lyricText=result;
+                lyricFailed=result==null;
+                displayLyrics();
+            });
         });
     }
     private void displayLyrics() {
-        words.setText(lyricText==null?s(R.string.loading_lyrics):
-                lyricText.isEmpty()?s(R.string.no_lyrics):lyricText);
+        lyrics.setTag(lyricFor);
+        lyrics.display(lyricText,lyricFailed);
+        progress();
     }
     private void refresh() {
         if (api==null || music==null || home==null) return;
         Item song=music.current;
+        if (lyricFor!=null && lyricFor!=song) {
+            lyricId++;
+            lyricFor=null;
+            lyricText=null;
+            lyricFailed=false;
+            lyrics.setTag(null);
+            lyrics.display(null,false);
+        }
         rows.notifyDataSetChanged();
         mini.setVisibility(song==null?GONE:VISIBLE);
         if (song==null) { expand(false); return; }
@@ -921,8 +979,13 @@ public final class MainActivity extends Activity {
         miniTitle.setText(Words.title(song));
         songTitle.setText(Words.title(song));
         songArtist.setText(Words.artist(song)+(song.album.isEmpty()?"":"  ·  "+song.album));
+        String extra=song.composer.isEmpty()?"":s(R.string.composer,song.composer);
+        if (!song.albumArtist.isEmpty() && !song.albumArtist.equals(song.artist))
+            extra+=(extra.isEmpty()?"":"    ")+s(R.string.album_artist,song.albumArtist);
+        credits.setText(extra);
+        credits.setVisibility(extra.isEmpty()?GONE:VISIBLE);
         String error=music.error();
-        String status=error.isEmpty() ? (music.buffering?s(R.string.buffering):Words.artist(song)) : error;
+        String status=error.isEmpty() ? (music.buffering?s(music.recovering()?R.string.recovering:R.string.buffering):Words.artist(song)) : error;
         miniArtist.setText(status);
         details.setTextColor(error.isEmpty()?AMBER:ERR);
         details.setText(!error.isEmpty() || music.buffering ? status : music.converted ?
@@ -956,10 +1019,11 @@ public final class MainActivity extends Activity {
         timeline.setProgress(current);
         elapsed.setText(time(current));
         total.setText(time(duration));
+        if (lyricMode) lyrics.update(current);
     }
     private final Runnable clock=new Runnable() {
         @Override public void run() {
-            if (active) { progress(); ui.postDelayed(this,600); }
+            if (active) { progress(); ui.postDelayed(this,opened && lyricMode && lyricText!=null && lyricText.synced()?240:600); }
         }
     };
 }

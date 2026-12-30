@@ -8,6 +8,7 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 
@@ -113,8 +114,26 @@ final class Library {
         }
         return reply;
     }
+    private static String credit(JSONObject obj, String display, String fallback, String array, boolean composer) throws Exception {
+        String direct = obj.optString(display,"").trim();
+        if (direct.isEmpty() || direct.equals("null")) direct = obj.optString(fallback,"").trim();
+        if (!direct.isEmpty() && !direct.equals("null")) return direct;
+        JSONArray people = obj.optJSONArray(array);
+        LinkedHashSet<String> names = new LinkedHashSet<>();
+        for (int i=0; people!=null && i<people.length(); i++) {
+            JSONObject person = people.getJSONObject(i);
+            if (composer) {
+                if (!"composer".equalsIgnoreCase(person.optString("role",""))) continue;
+                person = person.optJSONObject("artist");
+            }
+            if (person == null) continue;
+            String name = person.optString("name","").trim();
+            if (!name.isEmpty() && !name.equals("null")) names.add(name);
+        }
+        return String.join(" / ",names);
+    }
     static final class Item {
-        final String id, title, artist, album, art, format;
+        final String id, title, artist, album, art, format, albumArtist, composer;
         final int duration, count;
         final boolean collection;
         Item(JSONObject obj, boolean isAlbum) throws Exception {
@@ -123,6 +142,8 @@ final class Library {
             title = obj.optString(isAlbum ? "name" : "title","");
             artist = obj.optString("artist","");
             album = obj.optString("album","");
+            albumArtist = credit(obj,"displayAlbumArtist","albumArtist","albumArtists",false);
+            composer = credit(obj,"displayComposer","composer","contributors",true);
             art = obj.optString("coverArt","");
             duration = obj.optInt("duration",0);
             count = obj.optInt("songCount",0);
@@ -130,6 +151,11 @@ final class Library {
         }
     }
     enum Section { TRACKS, ALBUMS, FAVORITES, RANDOM, ALBUM }
+    boolean currentAdmin() throws Exception {
+        // Avoid trusting a role cached by an earlier login after an account change.
+        JSONObject account = api("getUser","username",user).getJSONObject("user");
+        return user.equals(account.optString("username","")) && Boolean.TRUE.equals(account.opt("adminRole"));
+    }
     List<Item> browse(Section section, String query, int offset) throws Exception {
         JSONArray rows;
         String from = Integer.toString(offset), n = Integer.toString(PAGE);
@@ -173,13 +199,8 @@ final class Library {
         o.inJustDecodeBounds = false;
         return BitmapFactory.decodeByteArray(data,0,data.length,o);
     }
-    String lyrics(Item item) throws Exception {
+    Lyrics lyrics(Item item) throws Exception {
         JSONArray all = api("getLyricsBySongId","id",item.id).getJSONObject("lyricsList").optJSONArray("structuredLyrics");
-        if (all==null || all.length()==0) return "";
-        JSONArray lines = all.getJSONObject(0).optJSONArray("line");
-        StringBuilder text = new StringBuilder();
-        if (lines!=null) for(int i=0;i<lines.length();i++)
-            text.append(lines.getJSONObject(i).optString("value","")).append('\n');
-        return text.toString().trim();
+        return Lyrics.parse(all,item.duration);
     }
 }

@@ -22,6 +22,7 @@ from urllib.request import Request, build_opener
 
 from opencc import OpenCC
 from PIL import Image
+from lyric_review import review_lyrics
 
 from tagcore import _NoRedirect, _candidate, _credit, _text, _track
 
@@ -306,10 +307,18 @@ def _validated_lyrics(row,title,artist,album,duration):
             continue
         if re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]|<[/!a-zA-Z]|https?://|data:', text, re.I):
             continue
-        if field == 'syncedLyrics':
-            stamps = re.findall(r'\[([0-9]{1,3}):([0-5][0-9])(?:[.:][0-9]{1,3})?\]', text)
-            if not stamps or max(int(m) * 60 + int(s) for m, s in stamps) > duration + 2:
-                continue
+        # The recording already passed _matches. Recheck the title, contributors
+        # and album/version signature before checking timeline and encoding.
+        def identity(name, singer):
+            return repr((_key(name),_artists(singer)))
+        source_album = _text(row.get('albumName'))
+        check = review_lyrics(text, recording_id=identity(title,artist),
+            source_recording_id=identity(_text(row.get('trackName')),_text(row.get('artistName'))),
+            version=_key(album) or 'unmarked',
+            source_version=(_key(source_album) if album else 'unmarked'),
+            duration_ms=round(duration*1000))
+        if check['status'] not in ('plain','synced') or (field=='syncedLyrics' and check['status']!='synced'):
+            continue
         if re.search(r'\w', re.sub(r'\[[^][\n]*\]', '', text)):
             return text.strip().replace('\r\n', '\n').replace('\r', '\n')
     return ''

@@ -6,6 +6,6 @@ $target="$PSScriptRoot\build\checks"
 [IO.Directory]::CreateDirectory($target) | Out-Null
 $cp="$target;$Gson;$Sdk\platforms\android-36\android.jar"
 $testFiles=(Get-ChildItem -Path "$PSScriptRoot\checks" -Filter '*.java').FullName
-& "$Jdk\bin\javac.exe" -encoding UTF-8 -cp $cp -d $target $testFiles "$PSScriptRoot\src\cn\sunrain\music\Library.java"
+& "$Jdk\bin\javac.exe" -encoding UTF-8 -cp $cp -d $target $testFiles "$PSScriptRoot\src\cn\sunrain\music\Library.java" "$PSScriptRoot\src\cn\sunrain\music\Lyrics.java"
 & "$Jdk\bin\java.exe" -cp $cp cn.sunrain.music.LibraryTest
 & "$PSScriptRoot\checks\Translations.ps1"

@@ -29,7 +29,7 @@ def fields(path):
                 return str(v[0] if isinstance(v,list) and v else v or '')[:320]
             except Exception:return ''
         info.update(title=read('title'),artist=read('artist'),album=read('album'),albumArtist=read('albumartist'),
-                    track='',year=read('date')[:4],cover=False,lyrics=False,readonly=True)
+                    composer=read('composer'),track='',year=read('date')[:4],cover=False,lyrics=False,readonly=True)
     # Candidate key ignores variable ID3 metadata. Never use this sample alone to discard anything.
     size=path.stat().st_size
     offset=max(0,getattr(i,'frame_offset',0) or 0)
@@ -50,7 +50,7 @@ def probe(path):
     duration=float(json.loads(raw.stdout)['duration'])
     if not 0<duration<86400:raise ValueError('时长未知')
     with path.open('rb') as f:header=f.read(4)
-    return dict(duration=round(duration,2),title='',artist='',album='',albumArtist='',track='',year='',
+    return dict(duration=round(duration,2),title='',artist='',album='',albumArtist='',composer='',track='',year='',
         extension='.wma' if header==bytes.fromhex('3026b275') else path.suffix.lower(),
         kbps=round(path.stat().st_size*.008/duration),rate=0,channels=0,readonly=True,
         cover=False,lyrics=False,_sample='',_offset=0)
@@ -79,11 +79,17 @@ def index(roots,dbfile,report=None):
                         display=label+'/'+src.relative_to(root).as_posix()
                         key=identity(display,st)
                         row=db.execute('SELECT body FROM idx2 WHERE id=?',(key,)).fetchone()
-                        try:tags=json.loads(row[0]) if row else fields(src)
-                        except Exception:tags=probe(src)
-                        if not row:
-                            db.execute('INSERT OR IGNORE INTO idx2 VALUES (?,?)',(key,json.dumps(tags,ensure_ascii=False)))
-                        info=dict(tags,id=key,path=display,bytes=st.st_size)
+                        revision=(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+                        tags=json.loads(row[0]) if row else {}
+                        if tuple(tags.get('_scanVersion',()))!=revision or 'composer' not in tags:
+                            try:tags=fields(src)
+                            except Exception:tags=probe(src)
+                            now=src.stat()
+                            if (now.st_dev,now.st_ino,now.st_size,now.st_mtime_ns,now.st_ctime_ns)!=revision:
+                                raise OSError('文件正在变化，等待下次扫描')
+                            tags['_scanVersion']=revision
+                            db.execute('INSERT OR REPLACE INTO idx2 VALUES (?,?)',(key,json.dumps(tags,ensure_ascii=False)))
+                        info=dict(tags,id=key,path=display,bytes=st.st_size,_scanVersion=revision)
                         if info['duration']<10:
                             info['durationWarning']=info['readonly']=True
                         lrc=adjacent.get((src.stem+'.lrc').casefold())

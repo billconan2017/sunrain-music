@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { logout } from './listen-api.js'
+import { logout } from './listen-api.js?v=040a'
 
 const $ = (selector) => document.querySelector(selector)
 const labels = {

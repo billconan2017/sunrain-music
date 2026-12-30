@@ -62,6 +62,16 @@
     <string name="no_lyrics">这首歌暂无歌词</string>
     <string name="failed_lyrics">未能读取歌词，切换到封面再试</string>
     <string name="buffering">正在缓冲…</string>
+    <string name="recovering">正在重新连接音频…</string>
+    <string name="composer">作曲 · %1$s</string>
+    <string name="album_credit">专辑 · %1$s</string>
+    <string name="album_artist">专辑艺人 · %1$s</string>
+    <string name="song_info">歌曲信息</string>
+    <string name="car_allow">允许 Android Auto 浏览曲库</string>
+    <string name="car_prompt">连接后，车内乘客可在 Android Auto 上浏览并播放当前账号的歌曲、收藏和随机推荐。请在停车时设置。退出账号会关闭此功能。</string>
+    <string name="car_on">已允许，请重新连接 Android Auto</string>
+    <string name="allow">允许</string>
+    <string name="car_login">请停车后在手机上登录曲库</string>
     <string name="converted">MP3  ·  兼容播放，暂不支持拖动</string>
     <string name="original">原音频</string>
     <string name="pause">暂停</string>

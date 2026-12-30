@@ -1,8 +1,7 @@
 body {
   overflow: auto;
   min-height: 100vh;
-  background: #f7f8f8;
-  --accent: #c24624;
+  background: #f6f9f7;
 }
 header {
   justify-content: flex-end;
@@ -45,7 +44,7 @@ nav a {
 }
 a.primary:hover {
   color: white;
-  background: #a1381b;
+  background: #083e33;
 }
 #notice:not(:empty) {
   background: #e1f4ef;

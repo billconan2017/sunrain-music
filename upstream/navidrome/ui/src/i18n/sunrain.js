@@ -2,6 +2,15 @@
 const messages = {
   appName: ['Sunrain 音乐', 'Sunrain Music'],
   studio: ['刮削整理', 'Tag editor'],
+  reviewPending: [
+    '待审核 %{smart_count} 首',
+    '%{smart_count} track awaiting review |||| %{smart_count} tracks awaiting review',
+  ],
+  publishedOnly: [
+    '已发布 %{smart_count} 首。单曲编辑和批量整理仅处理已发布的曲目。',
+    '%{smart_count} published track. Only published tracks can be edited here. |||| %{smart_count} published tracks. Only published tracks can be edited here.',
+  ],
+  openReview: ['前往审核', 'Review tracks'],
   refresh: ['刷新列表', 'Refresh'],
   intro: [
     '整理后的副本会导入整理库，占用额外空间。原文件保持不变。',
@@ -41,7 +50,10 @@ const messages = {
   editable: ['可编辑', 'Editable'],
   edit: ['编辑标签', 'Edit tags'],
   single: ['单曲编辑', 'Individual tracks'],
-  searchPlaceholder: ['曲名、歌手、专辑或路径', 'Title, artist, album or path'],
+  searchPlaceholder: [
+    '曲名、歌手、作曲、专辑或路径',
+    'Title, artist, composer, album or path',
+  ],
   search: ['搜索曲目', 'Search tracks'],
   reading: ['正在读取曲目', 'Loading tracks'],
   indexingNotice: [
@@ -70,8 +82,8 @@ const messages = {
   ],
   batch: ['全库批量整理', 'Batch editing'],
   batchInfo: [
-    '按所选目录处理，不受下方搜索和筛选影响',
-    'Applies to the selected folder, regardless of the filters below.',
+    '仅统计所选目录中已发布的曲目，不受下方搜索和筛选影响。',
+    'Counts only published tracks in the selected folder, regardless of the filters below.',
   ],
   scope: ['整理范围', 'Source folder'],
   onlyMissing: ['仅处理缺项', 'Missing fields only'],
@@ -112,8 +124,8 @@ const messages = {
     'This includes tracks that already have complete metadata.',
   ],
   noFilters: [
-    '单曲列表的搜索和筛选不会缩小整理范围。',
-    'Search and filter settings do not limit the batch.',
+    '仅整理已发布的曲目，单曲列表的搜索和筛选不会缩小整理范围。',
+    'The batch includes only published tracks. Search and filter settings do not limit the batch.',
   ],
   copiesInfo: [
     '新副本将占用整理库空间，不会覆盖原文件。取消任务会保留已经导入的副本。',
@@ -195,6 +207,7 @@ const messages = {
   artist: ['歌手', 'Artist'],
   album: ['专辑', 'Album'],
   albumArtist: ['专辑歌手', 'Album artist'],
+  composer: ['作曲', 'Composer'],
   year: ['年份', 'Year'],
   track: ['曲序', 'Track number'],
   saveInfo: [

@@ -33,14 +33,21 @@ class Screening(unittest.TestCase):
 
     def test_foreign_and_numeric_titles_stay_unchanged(self):
         for title in ('0', '00123', '１９８４', 'Track 09 and Beyond', 'Björk', '¡Qué más!',
-                      'L’été', 'Łódź', '外文と日本語', '무제', 'Пример', 'أغنية', '🌙'):
+                      'L’été', 'Łódź', '外文と日本語', '무제', 'Пример', 'أغنية', '🌙 2'):
             with self.subTest(title=title):
                 item = Review('one', 'v1', {'title': title, 'artist': '123'})
                 self.assertEqual(screen(item.tags), {})
                 self.assertEqual(item.approve('v1').tags['title'], title)
 
+    def test_symbols_alone_invalid_but_optional_issues_do_not_block_identity(self):
+        for title in ('🌙', '★', '\u0301'):
+            self.assertEqual(screen(TAGS | {'title': title}), {'title': 'invalid'})
+        item = Review('one', 'v1', TAGS | {'album': '未分类专辑', 'albumArtist': '未知歌手'})
+        self.assertEqual(item.approve('v1').status, 'approved')
+
     def test_garbled_text_is_flagged_without_rewriting_it(self):
-        for title in ('示�例', '示\x02例', '\ue001', '示例'.encode('utf8').decode('latin1'),
+        for title in ('示�例', '示\x02例', '\ue001', '\u200b', '甲\u200d乙', '列\ufeff表', '锟斤拷',
+                      '示例'.encode('utf8').decode('latin1'),
                       '中文'.encode('gbk').decode('latin1'),
                       'Français'.encode('utf8').decode('latin1')):
             with self.subTest(title=title):
@@ -49,6 +56,14 @@ class Screening(unittest.TestCase):
                 self.assertEqual(item.tags['title'], title)
                 with self.assertRaises(ValueError):
                     item.approve('v1')
+
+    def test_malformed_optional_credit_blocks_only_until_corrected(self):
+        for field in ('album', 'albumArtist', 'composer'):
+            with self.subTest(field=field):
+                item = Review('one', 'v1', TAGS | {field:'锟斤拷'})
+                with self.assertRaises(ValueError):
+                    item.approve('v1')
+                self.assertEqual(item.edit('v1', {field:'修正'}).approve('v1').status, 'approved')
 
 
 class ReviewFlow(unittest.TestCase):

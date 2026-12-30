@@ -79,9 +79,35 @@ public final class LibraryTest {
         success("\"starred2\":{}");
         check(api.browse(FAVORITES,"",0).isEmpty() && path.equals("/rest/getStarred2.view"));
         success("\"lyricsList\":{\"structuredLyrics\":[{\"line\":[{\"value\":\"1\"},{\"value\":\"2\"}]}]}");
-        check(api.lyrics(item).equals("1\n2") && path.equals("/rest/getLyricsBySongId.view"));
+        check(api.lyrics(item).text.equals("1\n2") && path.equals("/rest/getLyricsBySongId.view"));
         success("\"lyricsList\":{}");
-        check(api.lyrics(item).isEmpty());
+        check(api.lyrics(item).text.isEmpty());
+        success("\"user\":{\"username\":\""+NAME+"\"}");
+        check(!api.currentAdmin());
+        success("\"user\":{\"username\":\"甲\",\"adminRole\":true}");
+        check(!api.currentAdmin());
+        success("\"user\":{\"username\":\""+NAME+"\",\"adminRole\":true}");
+        check(api.currentAdmin());
+        success("\"user\":{\"username\":\""+NAME+"\",\"adminRole\":\"true\"}");
+        check(!api.currentAdmin());
+        Library.Item credits = new Library.Item(new JSONObject("{\"id\":\"甲\",\"displayComposer\":\"甲\",\"displayAlbumArtist\":\"乙\"}"),false);
+        check(credits.composer.equals("甲") && credits.albumArtist.equals("乙"));
+        credits = new Library.Item(new JSONObject("{\"id\":\"甲\",\"albumArtists\":[{\"name\":\"乙\"}],\"contributors\":["
+                +"{\"role\":\"lyricist\",\"artist\":{\"name\":\"乙\"}},{\"role\":\"Composer\",\"artist\":{\"name\":\"丙\"}}]}"),false);
+        check(credits.composer.equals("丙") && credits.albumArtist.equals("乙"));
+        success("\"lyricsList\":{\"structuredLyrics\":[{\"line\":[{\"value\":\"甲\"}]},"
+                +"{\"synced\":true,\"offset\":100,\"line\":[{\"start\":200,\"value\":\"甲\"},"
+                +"{\"start\":200,\"value\":\"乙\"},{\"start\":500,\"value\":\"丙\"}]}]}");
+        Lyrics timed = api.lyrics(item);
+        check(timed.synced() && timed.lineAt(99)==-1 && timed.lineAt(100)==0 && timed.lineAt(400)==1);
+        check(timed.text.substring(timed.begin(0),timed.end(0)).equals("甲\n乙"));
+        check(timed.text.substring(timed.begin(1),timed.end(1)).equals("丙") && timed.lineAt(399)==0);
+        for (String bad : new String[]{"0","42000","-2","null","false","1.5","\"甲\""}) {
+            success("\"lyricsList\":{\"structuredLyrics\":[{\"synced\":true,\"line\":["
+                    +"{\"start\":100,\"value\":\"甲\"},{\"start\":"+bad+",\"value\":\"乙\"}]}]}");
+            Lyrics plain = api.lyrics(item);
+            check(!plain.synced() && plain.text.equals("甲\n乙") && plain.lineAt(4000)==-1);
+        }
         payload="{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":40}}}";
         try { api.browse(TRACKS,"",0); throw new AssertionError(); }
         catch (Library.Error ex) { check(ex.issue==Library.Issue.EXPIRED); }

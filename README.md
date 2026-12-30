@@ -1,10 +1,6 @@
-# Sunrain 音乐
+# Sunrain 音乐 v0.4.0
 
-> **曲库审核开发分支**　[开发指南和项目结构](LIBRARY_REVIEW.md) · [离线听歌布局](prototypes/listen/index.html) · [审核工作台演示](prototypes/review/index.html)
->
-> 下载此分支后，在本地浏览器打开两个目录的 `index.html`。开发中的两个独立模块尚未连接正式曲库，下面的部署说明仍对应正式版。线上账号、曲库和授权信息不随演示分发。
-
-个人音乐管理和播放系统。默认以只读方式接入已有音乐库，支持查找、去重、补齐封面和歌词。0.3.5 增加账号申请与审核，也可由管理员选择直接修改原文件。网页与 Android 端共用播放账号。
+自托管音乐库，网页与 Android 共用播放账号。v0.4.0 提供新版播放器和[曲目审核工作台](LIBRARY_REVIEW.md)。系统先检查标签，再对通过审核的录音去重、发布。默认只读接入原曲库，标签修改保存到独立副本。管理员也可启用原文件写回。
 
 **简体中文 / English**　登录页和播放器顶栏可以切换界面语言。网页和安卓分别记住各自的选择。切换语言不会修改歌曲名、歌手、歌词或文件路径。
 
@@ -12,9 +8,19 @@ Self-hosted music player and library manager. Choose English on the login screen
 
 ## 听歌与管理
 
-- 听歌用 `/app/listen.html`。手机和电脑浏览器共用播放账号，支持发现音乐、收藏、最近播放的专辑、歌单、搜索、播放队列和滚动歌词。点击底部曲名进入歌词页。同步歌词可以点选跳转。播放队列保存在当前网页中。
-- 管理用 `/app/#/studio`。有管理权限时可以从试听页的「刮削整理」打开新标签页。后台的批量整理任务可在关闭页面后继续运行。
-- For listening, open `/app/listen.html`. For library management, open `/app/#/studio`. These pages share the same account. Opening the editor in another tab keeps playback running.
+打开服务器根地址即可进入 `/app/listen.html`。登录后可浏览精选专辑、点歌、搜索、收藏和查看歌单。点击底部曲名查看版本、专辑歌手、作曲及已有歌词。同步歌词可点选跳转。播放队列仅保存在当前页面。
+
+管理员登录后可以从播放器进入以下页面。普通账号没有管理菜单，直接打开管理页会返回播放器。管理页面和操作接口均由服务端核验权限。
+
+| 入口 | 路径 | 用途 |
+| --- | --- | --- |
+| 曲目审核 | `/app/review.html` | 对比原标签和候选、试听、重新匹配、确认入库或退回手工补录 |
+| 刮削整理 | `/app/#/studio` | 编辑已发布曲目、预览和执行批量整理。关闭页面后后台任务仍会继续 |
+| 账号审核 | `/app/accounts.html` | 批准或拒绝申请，进入用户管理 |
+
+首次扫描时，曲名和歌手有效、关键署名无乱码的曲目可自动通过。已记录的文件发生外部版本变化后需重新审核。手工补录保存后回到待审核，管理员确认后才发布。待审核和手工补录均不计入批量任务。详见[审核规则与操作](LIBRARY_REVIEW.md)。
+
+Sign in at `/app/listen.html`. Only administrators can review tracks at `/app/review.html`, edit published tracks at `/app/#/studio` or manage requests at `/app/accounts.html`.
 
 ## 申请和管理账号
 
@@ -44,14 +50,14 @@ Listeners can request an account by username at `/app/listen.html#register`. Adm
 适用 Linux x86-64。需要 Docker Compose v2。音乐管理服务和 Navidrome 后端通过项目私有网络连接。只向宿主机发布网页端口。拉取命令如下。
 
 ```sh
-docker pull ghcr.io/billconan2017/sunrain-music:0.3.5
+docker pull ghcr.io/billconan2017/sunrain-music:0.4.0
 ```
 
 私有包需先用有读取权限的 GitHub 账号在本机登录 ghcr.io。请勿把凭据写入配置、Git 或命令历史。也可以在仓库根目录使用 `docker compose build music` 从源码构建。
 
 1. 获取仓库，复制 `.env.example` 为 `.env`。填写 PUID、PGID 和三个音乐目录的路径。未使用的输入可保留为空目录。切勿将播放数据或整理目录作为输入。默认只在本机监听；手机需要访问时，改成可信内网地址。跨网使用须配置 HTTPS。
 2. 按下方命令建立工作目录。让配置中指定的用户可写 playback 与 studio 及其子目录，并且可读取三个输入目录。不要给原曲库递归改权限。使用自定义路径时请自行先建立它们。
-3. 首次部署使用脚本在内部网络创建首位管理员；有账号的部署可直接运行 `docker compose up -d --no-build`。备份请同时保存 playback、studio 和 .env。
+3. 仅在空白安装时执行下方的 `sh first-admin.sh`。脚本启动内部播放器，提示输入首位管理员账号并两次输入密码，建号后再启动网页服务。公开网页不提供首位管理员注册。已有账号请按下方升级步骤操作。
 
 ```sh
 mkdir -p library/ready library/inbox library/car playback studio/view studio/tmp studio/imports studio/stage-v2
@@ -60,13 +66,25 @@ docker compose pull
 sh first-admin.sh
 ```
 
-网页默认入口为 http://127.0.0.1:4534/app/ 。点击「刮削整理」，先预览缺项，再选择「批量执行」。默认模式下，副本额外占用磁盘空间，成功的项目会在后续批次中跳过。音频指纹运算在本机执行，首次扫库期间需要等待。在线补全向第三方发送必要的曲名、歌手、专辑和时长等查询数据，不上传音频。外部目录缺失或受限时不保证所有资料都能补齐。默认不使用大模型或个人 API 密钥。
+登录 [本机播放器](http://127.0.0.1:4534/)，等待首次扫描和本地指纹比对结束。进入「曲目审核」处理问题曲目，再到「刮削整理」预览缺项，按需选择「批量执行」。副本会额外占用磁盘空间，已导入的项目在后续副本批次中跳过。在线匹配或补全会向第三方发送必要的曲名、歌手、专辑或时长等查询数据，不上传音频。外部服务可能没有匹配结果。
 
-已有部署升级时，先等当前批次结束，备份配置、`playback` 和 `studio`。若 `.env` 已固定镜像版本，更新为 `SUNRAIN_VERSION=0.3.5`。保留现有目录映射和账号，执行 `docker compose pull music` 和 `docker compose up -d --no-build music`，再刷新已打开的网页。
+## 已有部署升级到 v0.4.0
+
+1. 等待当前批次结束，备份 `.env`、`compose.yaml`、`playback` 和 `studio`。保留已有账号和审核数据，无需再次建管理员。
+2. 对照 v0.4.0 的 `compose.yaml` 合并配置，保留现有输入目录、用户权限及写回设置。在 `services.music.volumes` 增加 `./playback:/player-index:ro` 供只读核对旧链接。如果自定义了播放数据目录，左侧路径应与 `player` 挂到 `/data` 的目录相同。不要将此挂载改成可写。
+3. 在 `.env` 中设置 `SUNRAIN_VERSION=0.4.0`，然后在项目目录执行以下命令。
+
+```sh
+docker compose config -q
+docker compose pull music
+docker compose up -d --no-build music
+```
+
+4. 刷新已打开的页面，等待扫描完成。部分旧曲目可能因标签异常转入待审。核对「曲目审核」中的待审数量，再检查播放列表。播放端的搜索、收藏和歌单需要等待播放服务更新索引。
 
 ## 可选模式：写回原文件
 
-**此模式会修改现有 MP3 和 FLAC 文件。** 单曲保存与批量执行前均需确认。文件名和路径不变，取消任务或切回只读模式都不会撤销已完成的更改。首次使用前请备份原曲，并在小型测试目录验证。
+**此模式会修改现有 MP3 和 FLAC 文件。** 审核确认时改动的标签、单曲保存与批量执行均会写回原文件。文件名和路径不变，取消任务或切回只读模式都不会撤销已完成的更改。首次使用前请备份原曲，并在小型测试目录验证。
 
 1. 确认三个输入目录彼此独立，与 `studio`、`playback` 分开。旧的整理副本或校正副本不会自动合并到原曲。启用后，播放目录指向原曲，存在对应副本的曲目可能只能播放。请先核对并单独备份需要保留的整理结果。
 2. 在 `.env` 设置 `SUNRAIN_INPLACE=true`。仅将 `compose.yaml` 中 `services.music.volumes` 下挂到 `/source/ready`、`/source/inbox` 和 `/source/car` 的三行从 `:ro` 改为 `:rw`。保留 `player` 的所有只读挂载及 `music` 的 `read_only: true`。确认运行用户有权在原曲目录创建并替换文件。
@@ -77,13 +95,15 @@ sh first-admin.sh
 
 **Optional original file edits.** Back up the source library first. Set `SUNRAIN_INPLACE=true` in `.env` and change only the three `/source/` mounts under `services.music.volumes` to `:rw`. Keep the player’s source mounts read-only. Recreate the music service and refresh the editor. Preview before confirming edits. Allow the largest eligible file size plus 128 MB on the source drive. Canceling a batch does not roll back completed file replacements.
 
-## Android 0.2.1
+## Android 0.3.0
 
-从独立的 [Android 0.2.1 发布页](https://github.com/billconan2017/sunrain-music/releases/tag/android-v0.2.1) 下载公开版 APK。公开版不预填服务器地址。安装后填写带协议和端口的服务器根地址，例如 `https://music.example.org`，用网页账号登录。需要申请账号时，请先打开网页登录页。
+从独立的 [Android 0.3.0 发布页](https://github.com/billconan2017/sunrain-music/releases/tag/android-v0.3.0) 下载公开版 APK。支持 Android 8.0 及以上，公开版不预填服务器地址。填写带协议和端口的服务器根地址，例如 `https://music.example.org`，用网页账号登录。需要新账号时先在网页申请。
 
-也可按 [Android 构建说明](android/BUILD.md)自行构建。服务器镜像不含 APK。如需提供站内下载，将公开版安装包放到 `studio/Sunrain-Music-0.2.1.apk`。任何人都可通过 `/android` 下载该文件。若缺少 0.2.1，服务会尝试提供目录中的 0.2.0。请勿放入预填私人地址的自用版本。
+全屏播放时点歌名查看署名，点封面查看歌词。横屏支持安卓车机。Android Auto 浏览默认关闭，可在更多菜单中单独授权，尚未通过实车或车载模拟器验收。管理操作需用浏览器独立登录。详见 [Android 使用和构建说明](android/BUILD.md)。
 
-The standalone [Android 0.2.1 APK](https://github.com/billconan2017/sunrain-music/releases/tag/android-v0.2.1) has no preset server address. Enter your server’s root URL and sign in with your web account.
+服务器镜像不含 APK。如需提供站内下载，将公开版安装包放到 `studio/Sunrain-Music-0.3.0.apk`。任何人都可通过 `/android` 下载。若缺少 0.3.0，服务依次尝试同目录中的 0.2.1、0.2.0 安装包。请勿放入预填私人地址的自用版。
+
+The standalone [Android 0.3.0 APK](https://github.com/billconan2017/sunrain-music/releases/tag/android-v0.3.0) has no preset server address. Enter your server’s root URL and sign in with your web account.
 
 ## 开源项目与改动
 

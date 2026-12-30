@@ -94,7 +94,7 @@ def _record(row, kind):
     return changed
 
 
-def _rewrite(route, raw):
+def _rewrite(route, raw, withdrawn=None):
     data = json.loads(raw)
     if route in _REST:
         root = data.get('subsonic-response') if isinstance(data, dict) else None
@@ -106,6 +106,32 @@ def _rewrite(route, raw):
     else:
         root, targets = {route: data}, (route,)
     changed = False
+    # History, playlists and play queues may hold references to withdrawn songs.
+    if withdrawn:
+        lists = []
+        def collect(node, keys):
+            if not keys:
+                if isinstance(node, list):
+                    lists.append(node)
+            elif isinstance(node, list):
+                for entry in node:
+                    collect(entry, keys)
+            elif isinstance(node, dict):
+                collect(node.get(keys[0]), keys[1:])
+        for target in targets:
+            keys = target.split('.')
+            if keys[-1] in ('song', 'entry', 'items'):
+                collect(root, keys)
+        def media_id(entry):
+            if isinstance(entry, dict):
+                return entry.get('mediaFileId') or entry.get('id')
+        denied = withdrawn({media_id(r) for items in lists for r in items
+                            if isinstance(media_id(r), str)})
+        for items in lists:
+            kept = [r for r in items if media_id(r) not in denied]
+            if len(kept) != len(items):
+                items[:] = kept
+                changed = True
     for target in targets:
         keys = target.split('.')
         for row in _rows(root, keys):
@@ -114,7 +140,7 @@ def _rewrite(route, raw):
         return json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
 
 
-async def display_prefix(req, upstream, headers):
+async def display_prefix(req, upstream, headers, withdrawn=None):
     """Return bytes already consumed, leaving the remaining stream to the proxy."""
     route = _route(req.method, req.path)
     if (not route or upstream.status != 200 or upstream.content_type != 'application/json'
@@ -128,7 +154,7 @@ async def display_prefix(req, upstream, headers):
             if len(raw) > MAX_JSON:
                 return raw
         try:
-            fixed = await asyncio.to_thread(_rewrite, route, raw)
+            fixed = await asyncio.to_thread(_rewrite, route, raw, withdrawn)
         except (ValueError, TypeError, OverflowError, RecursionError):
             return raw
         if fixed is None:

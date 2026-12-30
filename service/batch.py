@@ -131,7 +131,8 @@ class Batch:
     def run(self,opt):
         try:
             listing=self.lib.listing(batch_id=opt.get('_inplaceJob')) if self.lib.inplace else self.lib.listing()
-            items=[t for t in listing['tracks'] if opt['scope']=='全部' or t['path'].startswith(opt['scope']+'/')]
+            items=[t for t in listing['tracks'] if t.get('published') and
+                   (opt['scope']=='全部' or t['path'].startswith(opt['scope']+'/'))]
             count={k:0 for k in ('processed','skipped','eligible','bytes','errors','imported','covers','lyrics','tags')}
             dry=opt['dryRun']
             self.update(total=len(items),status='running')
