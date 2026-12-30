@@ -75,8 +75,10 @@
     <string name="cover">Cover</string>
     <string name="lyrics">Lyrics</string>
     <string name="loading_lyrics">Loading lyrics…</string>
-    <string name="no_lyrics">No lyrics for this song</string>
-    <string name="failed_lyrics">Could not load lyrics. Switch to the cover and back to retry.</string>
+    <string name="no_lyrics">No lyrics</string>
+    <string name="failed_lyrics">Tap Lyrics to retry</string>
+    <string name="timing">Adjust lyric timing</string>
+    <string name="queue_preview">Now &amp; next</string>
     <string name="buffering">Buffering…</string>
     <string name="recovering">Reconnecting audio…</string>
     <string name="composer">Composer · %1$s</string>

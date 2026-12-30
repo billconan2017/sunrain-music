@@ -173,6 +173,10 @@ public final class LibraryTest {
                 +"{\"start\":200,\"value\":\"乙\"},{\"start\":500,\"value\":\"丙\"}]}]}");
         Lyrics timed = api.lyrics(item);
         check(timed.synced() && timed.lineAt(99)==-1 && timed.lineAt(100)==0 && timed.lineAt(400)==1);
+        check(timed.seekTime(0,0)==100 && timed.seekTime(2,0)==100 && timed.seekTime(4,0)==400);
+        check(timed.seekTime(-1,0)==-1 && timed.seekTime(timed.text.length(),0)==-1);
+        check(timed.seekTime(4,-500)==0 && timed.seekTime(4,500)==900);
+        check(timed.seekTime(4,Integer.MAX_VALUE)==Integer.MAX_VALUE);
         check(timed.text.substring(timed.begin(0),timed.end(0)).equals("甲\n乙"));
         check(timed.text.substring(timed.begin(1),timed.end(1)).equals("丙") && timed.lineAt(399)==0);
         for (String bad : new String[]{"0","42000","-2","null","false","1.5","\"甲\""}) {
@@ -180,6 +184,7 @@ public final class LibraryTest {
                     +"{\"start\":100,\"value\":\"甲\"},{\"start\":"+bad+",\"value\":\"乙\"}]}]}");
             Lyrics plain = api.lyrics(item);
             check(!plain.synced() && plain.text.equals("甲\n乙") && plain.lineAt(4000)==-1);
+            check(plain.seekTime(1,0)==-1);
         }
         api.refreshIndex();
         payload="{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":40}}}";

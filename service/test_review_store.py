@@ -63,6 +63,17 @@ class ReviewLibrary(unittest.TestCase):
         before,after=self.lib.db.execute('SELECT before_id,after_id FROM recognition_log').fetchone()
         self.assertTrue(after and before!=after)
 
+    def test_supplement_needs_unique_album_and_matching_credits(self):
+        from auto_batch import _extras
+        row=dict(path='test.mp3',title='晴空',artist='甲乙',duration=205,album='')
+        lib=SimpleNamespace(cache=self.store,lookup=lambda k:(row,None),
+                            resolve=lambda k,fields,*args:dict(fields=dict(fields)))
+        result=dict(row,album='甲')
+        with patch('auto_batch.lookup',return_value=[result,dict(result,artist='丙',album='乙')]):
+            self.assertEqual(_extras(lib,'a')['fields'],{'album':'甲'})
+        with patch('auto_batch.lookup',return_value=[result,dict(result,album='乙')]):
+            self.assertEqual(_extras(lib,'a')['fields'],{})
+
     def test_missing_identity_kept_out_of_view_candidates_and_batch(self):
         path = self.song('甲乙 - 候选曲名.mp3', title='候选曲名')
         path.with_suffix('.lrc').write_text('test')

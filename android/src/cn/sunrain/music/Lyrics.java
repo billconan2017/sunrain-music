@@ -22,6 +22,13 @@ final class Lyrics {
     }
     int begin(int line) { return offsets[line]; }
     int end(int line) { return line+1 == offsets.length ? text.length() : offsets[line+1]-1; }
+    /** Map a wrapped visual line (or its translation) to the adjusted media clock. */
+    int seekTime(int offset,int delayMs) {
+        if (!synced() || offset<0 || offset>=text.length()) return -1;
+        int n=Arrays.binarySearch(offsets,offset);
+        long ms=(long)starts[n<0?-n-2:n]+delayMs;
+        return (int)Math.max(0,Math.min(ms,Integer.MAX_VALUE));
+    }
 
     private static int millis(Object value) {
         if (!(value instanceof Number)) return Integer.MIN_VALUE;

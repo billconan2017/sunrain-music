@@ -7,8 +7,26 @@ import android.graphics.drawable.StateListDrawable;
 
 /** Sunrain palette and original, resolution-independent artwork. */
 final class Skin {
-    static final int BG=0xff091725, PANEL=0xff112536, SOFT=0xff193342, MINT=0xff72e4cf,
-            INK=0xff082128, TEXT=0xfff1f8fa, DIM=0xffa2b7c6, ERR=0xffffaf9f, AMBER=0xffffbd6b;
+    static final int BG=0xff090f18, PANEL=0xff131e2b, SOFT=0xff1c2b3a, MINT=0xff7ce9cd,
+            INK=0xff07231f, TEXT=0xfff4f8fc, DIM=0xffa5b5c7, ERR=0xffffaf9f, AMBER=0xffffbd6b;
+
+    /** Low-contrast light behind the sleeve. Recompute the shader only when bounds change. */
+    static final class Backdrop extends Drawable {
+        private final Paint light=new Paint();
+        private final int color;
+        private final boolean split;
+        Backdrop(int color,boolean split) { this.color=color; this.split=split; }
+        @Override protected void onBoundsChange(Rect b) {
+            if (b.isEmpty()) return;
+            light.setShader(new RadialGradient(b.left+b.width()*(split?.24f:.48f),b.top+b.height()*.22f,
+                    Math.max(b.width(),b.height())*.76f,new int[]{color,0xff14202f,BG},
+                    new float[]{0,.57f,1},Shader.TileMode.CLAMP));
+        }
+        @Override public void draw(Canvas canvas) { canvas.drawRect(getBounds(),light); }
+        @Override public void setAlpha(int value) { light.setAlpha(value); }
+        @Override public void setColorFilter(ColorFilter value) { light.setColorFilter(value); }
+        @Override public int getOpacity() { return PixelFormat.OPAQUE; }
+    }
 
     static GradientDrawable surface(int a, int b, int radius, int border) {
         GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{a,b});

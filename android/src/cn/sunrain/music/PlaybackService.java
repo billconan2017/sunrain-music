@@ -174,7 +174,7 @@ public final class PlaybackService extends Service {
     }
     void play(List<Item> items, int start) {
         if (library == null || start < 0 || start >= items.size()) return;
-        queue = new ArrayList<>(items);
+        queue = Collections.unmodifiableList(new ArrayList<>(items));
         index = start;
         select();
     }
@@ -184,7 +184,7 @@ public final class PlaybackService extends Service {
         select();
     }
     String number() { return (index+1)+" / "+queue.size(); }
-    List<Item> tracks() { return Collections.unmodifiableList(queue); }
+    List<Item> tracks() { return queue; }
     int index() { return index; }
     void go(int position) {
         if (position<0 || position>=queue.size()) return;

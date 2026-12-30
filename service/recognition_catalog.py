@@ -15,9 +15,15 @@ def simple_title(item):
     name = Path(item['path']).stem.strip()
     name = re.sub(r'^\s*\d{1,3}[.、_\s-]+', '', name).strip()
     title = (item.get('title') or name).strip()
-    if not (65 <= item['duration'] <= 700 and 2 <= len(title) <= 36):
+    if _key(title)!=_key(name):
         return ''
-    if not (re.fullmatch(r'[\w ··，。、！!?？,\'’]+', title) and _key(title) == _key(name)
+    return catalogue_title(title,item['duration'])
+
+
+def catalogue_title(title,duration):
+    if not (65 <= duration <= 700 and 2 <= len(title) <= 36):
+        return ''
+    if not (re.fullmatch(r'[\w ··，。、！!?？,\'’]+', title)
             and not screen({'title':title,'artist':'示例歌手'}) and not _VERSION.search(title)):
         return ''
     if re.search(r'[0-9]{5}|DJ|串烧|舞曲|QQ|网红|下载|车载|纯音|铃声|歌曲|混音|^track|^[\d_ ]+$',title,re.I):

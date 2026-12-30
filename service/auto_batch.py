@@ -12,7 +12,9 @@ from recognize import Matcher
 from review_store import require_identity
 from review_core import screen
 from localtags import suitable, hints
-from recognition_catalog import simple_title
+from recognition_catalog import simple_title, catalogue_title, lookup
+from enrichment import _key, _matches
+from localtags import valid
 
 
 def setup(lib):
@@ -58,7 +60,20 @@ def _extras(lib,key):
     item=hints(row)
     if not suitable(item):
         return None
-    return lib.resolve(key,{},True,True,True)
+    # A verified album can narrow art and lyric lookups. Reject alternate
+    # editions and collections rather than selecting a search result by rank.
+    album=''
+    if (not row.get('album') or screen(row).get('album')=='placeholder') and catalogue_title(
+            item['title'],item['duration']):
+        close=[r for r in lookup(lib.cache,item['title'],True)
+               if _matches(dict(item,album=''),r['title'],r['artist'],r['album'],r['duration'])
+               and abs(r['duration']-item['duration'])<=1.1 and valid(r['album'])
+               and not screen(r).get('album')]
+        if close and len({_key(r['album']) for r in close})==1:
+            album=close[0]['album']
+    result=lib.resolve(key,{'album':album} if album else {},True,True,True)
+    if album:result['fields'].setdefault('album',album)
+    return result
 
 
 def supplement(batch,job):
@@ -95,7 +110,7 @@ def supplement(batch,job):
                         if row['_review'].status!='approved':raise ValueError('曲目状态已经变化')
                         fields={name:val for name,val in result['fields'].items()
                                 if name in ('album','albumArtist','year','track','composer')
-                                and not row.get(name)}
+                                and (not row.get(name) or (name=='album' and screen(row).get('album')=='placeholder'))}
                         art=None if row['cover'] else result['cover']
                         text=None if row['lyrics'] else result['lyrics']
                         if fields or art or text:
@@ -154,7 +169,7 @@ def recognize(batch,opt):
         checkpoint=0
         for k,t in sorted(targets.items(),key=lambda it:it[1]['bytes']):
             if batch.stop.is_set():break
-            if not checkpoint and changed and t['bytes']>=40*1024*1024:
+            if changed-checkpoint>=120 or (not checkpoint and changed and t['bytes']>=40*1024*1024):
                 publish(lib)
                 checkpoint=changed
             consider(k,t)

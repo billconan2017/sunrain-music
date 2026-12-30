@@ -181,7 +181,9 @@ async def index(req):
 
 async def handler(req):
     if req.path in ('/android','/android/Sunrain-Music.apk') and req.method in ('GET','HEAD'):
-        apk=Path('/store/Sunrain-Music-0.3.1.apk')
+        apk=Path('/store/Sunrain-Music-0.3.2.apk')
+        if not apk.is_file():
+            apk=Path('/store/Sunrain-Music-0.3.1.apk')
         if not apk.exists():
             apk=Path('/store/Sunrain-Music-0.3.0.apk')
         if not apk.exists():

@@ -63,7 +63,7 @@ class Library:
         self.lock = threading.RLock()
         self.items = {}
         self.errors = 0
-        self.db = sqlite3.connect(self.out / 'catalog.sqlite3', check_same_thread=False)
+        self.db = sqlite3.connect(self.out / 'catalog.sqlite3', timeout=60, check_same_thread=False)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS tags (id TEXT PRIMARY KEY, body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS copies (id TEXT PRIMARY KEY, dest TEXT UNIQUE NOT NULL);

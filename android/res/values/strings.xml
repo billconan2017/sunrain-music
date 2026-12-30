@@ -75,8 +75,10 @@
     <string name="cover">封面</string>
     <string name="lyrics">歌词</string>
     <string name="loading_lyrics">正在读取歌词…</string>
-    <string name="no_lyrics">这首歌暂无歌词</string>
-    <string name="failed_lyrics">未能读取歌词，切换到封面再试</string>
+    <string name="no_lyrics">暂无歌词</string>
+    <string name="failed_lyrics">歌词读取失败，点歌词重试</string>
+    <string name="timing">调整歌词时间</string>
+    <string name="queue_preview">正在播放与下一首</string>
     <string name="buffering">正在缓冲…</string>
     <string name="recovering">正在重新连接音频…</string>
     <string name="composer">作曲 · %1$s</string>

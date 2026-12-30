@@ -2,6 +2,7 @@
 import json
 import os
 import secrets
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
@@ -205,6 +206,10 @@ class Batch:
                 self.update(status='done',current='',message=msg)
                 self.restart.unlink(missing_ok=True)
         except Exception as exc:
-            print('Batch error:',type(exc).__name__,flush=True)
+            print('Batch error:',type(exc).__name__,getattr(exc,'sqlite_errorname',''),flush=True)
+            if isinstance(exc,sqlite3.OperationalError) and getattr(exc,'sqlite_errorcode',None) in (
+                    sqlite3.SQLITE_LOCKED,sqlite3.SQLITE_BUSY):
+                self.update(status='failed',current='',message='曲库正被占用，请关闭外部数据库访问后续跑。已写回的歌曲保留更改。')
+                return
             self.update(status='failed',current='',message='任务已中止，请检查存储空间和文件状态。'+
                         ('已写回的歌曲保留更改。' if self.lib.inplace else '原文件未修改。'))

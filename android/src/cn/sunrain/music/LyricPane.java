@@ -1,63 +1,101 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package cn.sunrain.music;
 
+import android.animation.ObjectAnimator;
 import android.content.Context;
+import android.graphics.Typeface;
 import android.os.SystemClock;
 import android.text.Layout;
 import android.text.Spannable;
 import android.text.style.ForegroundColorSpan;
+import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.util.function.IntConsumer;
 import static cn.sunrain.music.Skin.*;
-import static cn.sunrain.music.Words.s;
 
-/** Preserve manual scrolling until the listener releases the lyrics and waits a few seconds. */
+/** One indexed text layout for the entire lyric. A drag temporarily leaves follow mode. */
 final class LyricPane extends ScrollView {
     private final TextView text;
-    private final ForegroundColorSpan highlight = new ForegroundColorSpan(MINT);
+    private final ForegroundColorSpan highlight=new ForegroundColorSpan(MINT);
+    private final GestureDetector gestures;
+    private final int inset;
+    private final ObjectAnimator scroll;
     private Lyrics lyrics;
     private int selected=-1;
-    private boolean follow, touching;
+    private boolean follow, touching, first;
     private long manualUntil;
 
-    LyricPane(Context context, boolean wide) {
+    LyricPane(Context context,boolean split,IntConsumer onLine) {
         super(context);
-        int padding=Math.round(12*getResources().getDisplayMetrics().density);
-        setBackground(surface(0x80143444,0x3a214858,padding*2,0x1859baa8));
+        inset=Math.round(8*getResources().getDisplayMetrics().density);
         setVerticalScrollBarEnabled(false);
+        setVerticalFadingEdgeEnabled(true);
+        setFadingEdgeLength(5*inset);
+        setOverScrollMode(OVER_SCROLL_NEVER);
         text=new TextView(context);
-        text.setGravity(Gravity.CENTER);
-        text.setTextSize(wide?21:18);
-        text.setLineSpacing(padding,1.15f);
-        text.setPadding(padding,2*padding,padding,2*padding);
+        text.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        int width=getResources().getConfiguration().screenWidthDp;
+        text.setTextSize(split?(width>=820?25:19):(width>=380?24:21));
+        text.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        text.setLineSpacing(inset*1.7f,1.07f);
+        text.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
+        text.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
         setFillViewport(true);
         addView(text);
+        scroll=ObjectAnimator.ofInt(this,"scrollY",0,0);
+        scroll.setInterpolator(new DecelerateInterpolator());
+        gestures=new GestureDetector(context,new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent event) { return true; }
+            @Override public boolean onSingleTapUp(MotionEvent event) {
+                Layout layout=text.getLayout();
+                int y=(int)event.getY()+getScrollY()-text.getTotalPaddingTop();
+                if (lyrics==null || !lyrics.synced() || layout==null || y<0 || y>=layout.getHeight())
+                    return false;
+                onLine.accept(layout.getLineStart(layout.getLineForVertical(y)));
+                manualUntil=0;
+                return true;
+            }
+        });
+        gestures.setIsLongpressEnabled(false);
     }
-    void display(Lyrics value, boolean failed) {
-        display(value,failed,false);
+    private void spaceLines(int height) {
+        int space=lyrics!=null && lyrics.synced()?Math.max(0,(height-text.getLineHeight())/2):2*inset;
+        text.setPadding(inset,space,inset,space);
     }
-    void display(Lyrics value, boolean failed, boolean hidden) {
+    @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) {
+        super.onSizeChanged(w,h,oldW,oldH);
+        spaceLines(h);
+        follow=first=true;
+    }
+    @Override protected void onDetachedFromWindow() {
+        scroll.cancel();
+        super.onDetachedFromWindow();
+    }
+    void display(Lyrics value) {
+        scroll.cancel();
         lyrics=value;
         selected=-1;
         manualUntil=0;
-        follow=false;
-        touching=false;
-        text.setTextColor(value!=null && value.synced()?DIM:TEXT);
-        String body = hidden?s(R.string.lyrics_hidden):failed?s(R.string.failed_lyrics):value==null?s(R.string.loading_lyrics):
-                value.text.isEmpty()?s(R.string.no_lyrics):value.text;
-        text.setText(body, TextView.BufferType.SPANNABLE);
+        follow=touching=false;
+        first=true;
+        text.setTextColor(value!=null && value.synced()?0xff99aaba:TEXT);
+        text.setText(value==null?"":value.text,TextView.BufferType.SPANNABLE);
+        spaceLines(getHeight());
         scrollTo(0,0);
     }
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         int action=event.getActionMasked();
-        if (action==MotionEvent.ACTION_DOWN) touching=true;
+        if (action==MotionEvent.ACTION_DOWN) { scroll.cancel(); touching=true; }
         if (action==MotionEvent.ACTION_UP || action==MotionEvent.ACTION_CANCEL) {
             touching=false;
             manualUntil=SystemClock.uptimeMillis()+4000;
             follow=true;
         }
+        gestures.onTouchEvent(event);
         return super.dispatchTouchEvent(event);
     }
     void update(int positionMs) {
@@ -74,9 +112,20 @@ final class LyricPane extends ScrollView {
         if (!follow || touching || SystemClock.uptimeMillis()<manualUntil || layout==null ||
                 getHeight()<=0 || text.isLayoutRequested()) return;
         follow=false;
-        if (line<0) { smoothScrollTo(0,0); return; }
-        int row=layout.getLineForOffset(lyrics.begin(line));
-        int middle=text.getTotalPaddingTop()+(layout.getLineTop(row)+layout.getLineBottom(row))/2;
-        smoothScrollTo(0,Math.max(0,middle-getHeight()/2));
+        int to=0;
+        if (line>=0) {
+            int top=layout.getLineTop(layout.getLineForOffset(lyrics.begin(line)));
+            int bottom=layout.getLineBottom(layout.getLineForOffset(lyrics.end(line)-1));
+            int middle=text.getTotalPaddingTop()+(top+Math.min(top+getHeight(),bottom))/2;
+            to=Math.max(0,Math.min(text.getHeight()-getHeight(),middle-getHeight()/2));
+        }
+        scroll.cancel();
+        if (first || Math.abs(to-getScrollY())>getHeight()*2) scrollTo(0,to);
+        else if (getScrollY()!=to) {
+            scroll.setIntValues(getScrollY(),to);
+            scroll.setDuration(340);
+            scroll.start();
+        }
+        first=false;
     }
 }

@@ -8,15 +8,15 @@
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
     <meta name="referrer" content="no-referrer" />
-    <meta name="theme-color" content="#0d5646" />
+    <meta name="theme-color" content="#101117" />
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'"
     />
     <title>Sunrain · 音乐</title>
     <link rel="icon" href="./favicon.ico" />
-    <link rel="stylesheet" href="./listen.css?v=043b" />
-    <script type="module" src="./listen.js?v=043a"></script>
+    <link rel="stylesheet" href="./listen.css?v=044" />
+    <script type="module" src="./listen.js?v=044"></script>
   </head>
   <body>
     <audio id="sound" preload="metadata"></audio>
@@ -59,10 +59,20 @@
       </div>
     </dialog>
     <div id="shell" hidden>
+      <button class="veil" data-a="hideRail" hidden aria-label="Close"></button>
+      <aside id="rail">
+        <div class="brand"></div>
+        <div id="navRail"></div>
+        <a id="apkDownload" href="/android" download></a>
+      </aside>
       <main>
         <header>
           <div class="headWrap">
-            <div class="brand"></div>
+            <button
+              id="openRail"
+              data-a="openRail"
+              aria-controls="rail"
+            ></button>
             <form id="find" role="search">
               <button id="loupe"></button>
               <input
@@ -97,6 +107,7 @@
         </header>
         <div class="library">
           <section class="shelf" aria-labelledby="libraryTitle">
+            <section id="editorial" hidden></section>
             <div class="toolbar">
               <div class="titleArea">
                 <h1 id="libraryTitle" class="cut"></h1>
@@ -126,10 +137,6 @@
             </div>
             <div id="page" aria-busy="false"></div>
           </section>
-          <aside id="side" hidden>
-            <section id="spot"></section>
-            <div id="upNext"></div>
-          </aside>
         </div>
       </main>
       <section id="adminPanel" hidden aria-labelledby="adminTitle">
@@ -140,6 +147,7 @@
         <div id="adminHost"></div>
       </section>
       <section id="full" hidden>
+        <div id="haze" aria-hidden="true"></div>
         <div class="detail">
           <div class="nowHead">
             <button class="collapse" data-a="collapse"></button>
@@ -148,7 +156,9 @@
           </div>
           <div id="record"></div>
           <section class="lyricPane">
+            <section id="nextTracks" hidden></section>
             <div id="verse" tabindex="0"></div>
+            <button id="followLine" data-a="follow" hidden></button>
             <div class="lyricBar" hidden>
               <span id="plainHint" data-t="plain" hidden></span>
               <div id="syncTools" hidden>
