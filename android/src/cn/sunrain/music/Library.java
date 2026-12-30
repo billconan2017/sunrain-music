@@ -15,8 +15,16 @@ import java.util.Locale;
 final class Library {
     static final int PAGE = 60;
     final String base, user, salt, token;
+    enum Issue { ADDRESS, SESSION, EMPTY_LOGIN, WRONG_LOGIN, EXPIRED, HTTP, SIZE, API }
     static final class Error extends IOException {
-        Error(String msg) { super(msg); }
+        final Issue issue;
+        final int code;
+        Error(Issue issue) { this(issue,0); }
+        Error(Issue issue,int code) {
+            super(issue.name());
+            this.issue=issue;
+            this.code=code;
+        }
     }
     static String address(String s) throws Error {
         try {
@@ -31,7 +39,7 @@ final class Library {
             if (path.equals("/app")) path = "";
             return scheme + "://" + parsed.getRawAuthority() + path;
         } catch (Exception e) {
-            throw new Error("请填写服务器根地址，包含 http:// 或 https://");
+            throw new Error(Issue.ADDRESS);
         }
     }
     Library(String endpoint, JSONObject result) throws Exception {
@@ -39,11 +47,11 @@ final class Library {
         user = result.getString("username");
         salt = result.getString("subsonicSalt");
         token = result.getString("subsonicToken");
-        if (user.isEmpty() || salt.isEmpty() || token.isEmpty()) throw new Error("登录信息不完整");
+        if (user.isEmpty() || salt.isEmpty() || token.isEmpty()) throw new Error(Issue.SESSION);
     }
     static Library login(String endpoint, String name, String password) throws Exception {
         String base = address(endpoint);
-        if (name.isEmpty() || password.isEmpty()) throw new Error("请输入用户名和密码");
+        if (name.isEmpty() || password.isEmpty()) throw new Error(Issue.EMPTY_LOGIN);
         JSONObject body = new JSONObject().put("username",name).put("password",password);
         return new Library(base, json(base+"/auth/login", body));
     }
@@ -68,13 +76,13 @@ final class Library {
             }
             int code = c.getResponseCode();
             if (code == 401 || code == 403)
-                throw new Error(body != null ? "用户名或密码错误" : "登录已失效，请重新登录");
-            if (code != 200) throw new Error("服务器响应异常（"+code+"），请检查地址");
+                throw new Error(body != null ? Issue.WRONG_LOGIN : Issue.EXPIRED);
+            if (code != 200) throw new Error(Issue.HTTP,code);
             try (InputStream in = c.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[16384];
                 int n;
                 while ((n = in.read(buffer)) != -1) {
-                    if (out.size()+n > limit) throw new Error("服务器返回的数据过大");
+                    if (out.size()+n > limit) throw new Error(Issue.SIZE);
                     out.write(buffer,0,n);
                 }
                 return out.toByteArray();
@@ -100,8 +108,8 @@ final class Library {
         JSONObject reply = json(url(method,params),null).getJSONObject("subsonic-response");
         if (!"ok".equals(reply.getString("status"))) {
             int code = reply.getJSONObject("error").optInt("code");
-            if (code == 40 || code == 41) throw new Error("登录已失效，请退出后重新登录");
-            throw new Error("曲库请求失败（"+code+"）");
+            if (code == 40 || code == 41) throw new Error(Issue.EXPIRED);
+            throw new Error(Issue.API,code);
         }
         return reply;
     }
@@ -112,8 +120,8 @@ final class Library {
         Item(JSONObject obj, boolean isAlbum) throws Exception {
             collection = isAlbum;
             id = obj.getString("id");
-            title = obj.optString(isAlbum ? "name" : "title","未命名");
-            artist = obj.optString("artist","未知歌手");
+            title = obj.optString(isAlbum ? "name" : "title","");
+            artist = obj.optString("artist","");
             album = obj.optString("album","");
             art = obj.optString("coverArt","");
             duration = obj.optInt("duration",0);

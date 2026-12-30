@@ -38,9 +38,6 @@ export const startBatch = (options) =>
 export const cancelBatch = () =>
   request('/batch/cancel', { method: 'POST', body: '{}' })
 
-export const privacy =
-  '在线补全会按需向 iTunes、MusicBrainz、TheAudioDB、LRCLIB 等服务发送曲名、歌手、专辑、时长等信息，并可能用发行编号查询 Cover Art Archive，不上传音频。'
-
 export const fieldLabels = {
   title: '曲名',
   artist: '歌手',

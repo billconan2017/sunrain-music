@@ -140,7 +140,7 @@ const Menu = ({ dense = false }) => {
         <MenuItemLink
           to="/studio"
           activeClassName={classes.active}
-          primaryText="刮削整理"
+          primaryText={translate('sunrain.studio')}
           leftIcon={<LibraryMusicIcon />}
           sidebarIsOpen={open}
           dense={dense}

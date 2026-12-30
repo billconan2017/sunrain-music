@@ -23,7 +23,7 @@ import ActivityPanel from './ActivityPanel'
 import NowPlayingPanel from './NowPlayingPanel'
 import UserMenu from './UserMenu'
 import config from '../config'
-import { APP_NAME } from '../consts'
+import LanguageToggle from './LanguageToggle'
 
 const useStyles = makeStyles(
   (theme) => ({
@@ -49,7 +49,7 @@ const useStyles = makeStyles(
         marginRight: 10,
         '& span': { display: 'none' },
       },
-      [theme.breakpoints.down(360)]: { display: 'none' },
+      [theme.breakpoints.down(465)]: { display: 'none' },
     },
     title: {
       flex: 1,
@@ -173,12 +173,14 @@ const CustomUserMenu = ({ onClick, ...rest }) => {
 }
 
 const AppBar = (props) => {
+  const translate = useTranslate()
+  const name = translate('sunrain.appName')
   const classes = useStyles()
   return (
     <RAAppBar {...props} container={Fragment} userMenu={<CustomUserMenu />}>
-      <a href="#/" className={classes.brand} aria-label={APP_NAME}>
+      <a href="#/" className={classes.brand} aria-label={name}>
         <img src="./sunrise.svg" alt="" width="34" height="34" />
-        <span>{APP_NAME}</span>
+        <span>{name}</span>
       </a>
       <Typography
         component="div"
@@ -186,6 +188,7 @@ const AppBar = (props) => {
         className={classes.title}
         id="react-admin-title"
       />
+      <LanguageToggle />
     </RAAppBar>
   )
 }

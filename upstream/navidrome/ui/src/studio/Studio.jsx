@@ -1,3 +1,4 @@
+import useStudioText from './useStudioText'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Title, usePermissions } from 'react-admin'
 import {
@@ -36,6 +37,7 @@ const useStyles = makeStyles(
       display: 'flex',
       justifyContent: 'space-between',
       alignItems: 'center',
+      flexWrap: 'wrap',
       marginBottom: theme.spacing(1),
     },
     dedup: {
@@ -69,7 +71,7 @@ const useStyles = makeStyles(
     filters: { display: 'flex', gap: theme.spacing(1), flexWrap: 'wrap' },
     row: {
       display: 'grid',
-      gridTemplateColumns: '38px minmax(0, 1fr) auto 56px 90px',
+      gridTemplateColumns: '38px minmax(0, 1fr) auto 56px 120px',
       gap: theme.spacing(2),
       borderTop: `1px solid ${theme.palette.divider}`,
       padding: theme.spacing(1.5, 2),
@@ -115,26 +117,27 @@ const useStyles = makeStyles(
 
 function DedupSummary({ originals, duplicates, dedupPending }) {
   const styles = useStyles()
+  const { t } = useStudioText()
   if (originals == null) return null
   return (
     <div className={styles.dedup}>
       <Typography component="div" variant="body2" className={styles.counts}>
         <Typography variant="subtitle2" color="primary" component="span">
-          全库自动去重
+          {t('dedup')}
         </Typography>
         <span>
-          原文件 <strong>{formatNumber(originals)}</strong>
+          {t('originals')} <strong>{formatNumber(originals)}</strong>
         </span>
         <span>
-          已合并 <strong>{formatNumber(duplicates)}</strong>
+          {t('merged')} <strong>{formatNumber(duplicates)}</strong>
         </span>
         <span>
-          声音比对中 <strong>{formatNumber(dedupPending)}</strong>
+          {t('comparing')} <strong>{formatNumber(dedupPending)}</strong>
         </span>
       </Typography>
       <Typography component="p" variant="caption" color="textSecondary">
-        同一录音只把优选版本列入播放和批量整理清单。音质较低的重复记录会合并，所有原文件均保留。
-        {dedupPending > 0 && '稍后点「刷新列表」更新比对结果。'}
+        {t('dedupInfo')}
+        {dedupPending > 0 && ' ' + t('comparisonPending')}
       </Typography>
     </div>
   )
@@ -142,6 +145,7 @@ function DedupSummary({ originals, duplicates, dedupPending }) {
 
 const TrackRow = ({ track, onEdit }) => {
   const styles = useStyles()
+  const { t } = useStudioText()
   const gaps = Object.keys(missing).filter((key) => missing[key](track))
   const parts = track.path.split(/[\\/]/)
   const filename = parts.pop()
@@ -159,13 +163,18 @@ const TrackRow = ({ track, onEdit }) => {
       <div className={styles.details}>
         <Typography noWrap>{track.title || filename}</Typography>
         <Typography variant="body2" color="textSecondary" noWrap>
-          {[parts[0], track.artist || '未知歌手', track.album, track.year]
+          {[
+            t(parts[0]),
+            track.artist || t('artistUnknown'),
+            track.album,
+            track.year,
+          ]
             .filter(Boolean)
             .join(' · ')}
         </Typography>
       </div>
       <Typography variant="caption" color="textSecondary">
-        {!track.readonly && gaps.join(' · ')}
+        {!track.readonly && gaps.map((key) => t(key)).join(' · ')}
       </Typography>
       <Typography
         variant="body2"
@@ -176,14 +185,14 @@ const TrackRow = ({ track, onEdit }) => {
       </Typography>
       <Typography variant="body2" color="primary" className={styles.action}>
         {track.readonly ? (
-          '仅播放'
+          t('playOnly')
         ) : track.imported ? (
           <>
             <CheckCircleOutline fontSize="small" />
-            已导入
+            {t('imported')}
           </>
         ) : (
-          '编辑标签'
+          t('edit')
         )}
       </Typography>
     </ListItem>
@@ -192,6 +201,7 @@ const TrackRow = ({ track, onEdit }) => {
 
 const TrackList = () => {
   const styles = useStyles()
+  const { t, message } = useStudioText()
   const [tracks, setTracks] = useState([])
   const [error, setError] = useState('')
   const [skipped, setSkipped] = useState(0)
@@ -246,22 +256,22 @@ const TrackList = () => {
 
   return (
     <section className={styles.page}>
-      <Title title="刮削整理" />
+      <Title title={t('studio')} />
       <div className={styles.heading}>
         <Typography component="h1" variant="h5">
-          刮削整理
+          {t('studio')}
         </Typography>
         <Button startIcon={<Refresh />} onClick={refresh} disabled={loading}>
-          刷新列表
+          {t('refresh')}
         </Button>
       </div>
       <Typography variant="body2" color="textSecondary">
-        整理后的副本会导入整理库，占用额外空间。原文件保持不变。
+        {t('intro')}
       </Typography>
       <DedupSummary {...dedup} />
       <BatchPanel onImported={refresh} />
       <Typography variant="h6" component="h2">
-        单曲编辑
+        {t('single')}
       </Typography>
       <Paper variant="outlined" className={styles.toolbar}>
         <TextField
@@ -269,8 +279,8 @@ const TrackList = () => {
           variant="outlined"
           size="small"
           className={styles.search}
-          placeholder="曲名、歌手、专辑或路径"
-          inputProps={{ 'aria-label': '搜索曲目' }}
+          placeholder={t('searchPlaceholder')}
+          inputProps={{ 'aria-label': t('search') }}
           InputProps={{
             startAdornment: (
               <InputAdornment position="start">
@@ -288,7 +298,7 @@ const TrackList = () => {
           {Object.entries(filters).map(([label, predicate]) => (
             <Chip
               key={label}
-              label={`${label} ${matches.filter(predicate).length}`}
+              label={`${t(label)} ${matches.filter(predicate).length}`}
               color={label === filter ? 'primary' : 'default'}
               variant={label === filter ? 'default' : 'outlined'}
               aria-pressed={label === filter}
@@ -300,15 +310,15 @@ const TrackList = () => {
           ))}
         </div>
       </Paper>
-      {loading && <LinearProgress aria-label="正在读取曲目" />}
+      {loading && <LinearProgress aria-label={t('reading')} />}
       {indexing && !error && (
-        <Alert severity="info">
-          正在建立索引，当前列表可能不完整。稍后点「刷新列表」查看最新曲目。
-        </Alert>
+        <Alert severity="info">{t('indexingNotice')}</Alert>
       )}
-      {error && <Alert severity="error">{error}</Alert>}
+      {error && <Alert severity="error">{message(error)}</Alert>}
       {skipped > 0 && (
-        <Alert severity="warning">有 {skipped} 个文件无法读取，已跳过。</Alert>
+        <Alert severity="warning">
+          {t('skippedFiles', { smart_count: skipped })}
+        </Alert>
       )}
       {visible.length > 0 ? (
         <>
@@ -319,7 +329,7 @@ const TrackList = () => {
           </List>
           <div className={styles.footer}>
             <Typography variant="body2" color="textSecondary">
-              共 {filtered.length} 首
+              {t('trackCount', { smart_count: filtered.length })}
             </Typography>
             {pageCount > 1 && (
               <Pagination
@@ -339,10 +349,10 @@ const TrackList = () => {
         !error && (
           <Typography className={styles.empty} color="textSecondary">
             {loading || indexing
-              ? '正在读取曲目…'
+              ? t('reading') + '…'
               : tracks.length
-                ? '没有符合条件的曲目，请切换筛选或修改搜索词。'
-                : '还没有曲目。请将音乐文件放入源目录后刷新列表。'}
+                ? t('noMatches')
+                : t('noTracks')}
           </Typography>
         )
       )}
@@ -358,11 +368,12 @@ const TrackList = () => {
 }
 
 export default function Studio() {
+  const { t } = useStudioText()
   const { loaded, permissions } = usePermissions()
   if (!loaded) return <LinearProgress />
   return permissions === 'admin' ? (
     <TrackList />
   ) : (
-    <Alert severity="warning">仅管理员可整理曲目。</Alert>
+    <Alert severity="warning">{t('adminOnly')}</Alert>
   )
 }

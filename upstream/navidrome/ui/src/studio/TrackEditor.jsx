@@ -1,3 +1,4 @@
+import useStudioText from './useStudioText'
 import { useEffect, useState } from 'react'
 import {
   Button,
@@ -18,13 +19,7 @@ import {
 import { Alert } from '@material-ui/lab'
 import SearchIcon from '@material-ui/icons/Search'
 import { formatDuration } from '../utils/formatters'
-import {
-  fieldLabels,
-  findCandidates,
-  importTrack,
-  privacy,
-  readFields,
-} from './tracks'
+import { fieldLabels, findCandidates, importTrack, readFields } from './tracks'
 
 const useStyles = makeStyles((theme) => ({
   fields: {
@@ -74,6 +69,7 @@ const useStyles = makeStyles((theme) => ({
 
 export default function TrackEditor({ track, onClose, onImported }) {
   const styles = useStyles()
+  const { t, message } = useStudioText()
   const [fields, setFields] = useState(() => readFields(track))
   const [cover, setCover] = useState(false)
   const [lyrics, setLyrics] = useState(false)
@@ -140,32 +136,32 @@ export default function TrackEditor({ track, onClose, onImported }) {
       aria-labelledby="track-editor-title"
     >
       <DialogTitle id="track-editor-title">
-        {result ? '已导入整理库' : '编辑副本标签'}
+        {result ? t('importedTitle') : t('editTitle')}
       </DialogTitle>
       <DialogContent dividers className={styles.content}>
         {result ? (
           <Alert severity="success">
-            {result.message}
+            {message(result.message)}
             <Typography variant="body2">{result.path}</Typography>
           </Alert>
         ) : (
           <>
             <Typography variant="body2" color="textSecondary">
-              原文件 · {track.path}
+              {t('original')} · {track.path}
               {track.duration > 0 && ' · ' + formatDuration(track.duration)}
             </Typography>
             {predictions.length > 0 && (
               <div className={styles.local}>
-                <Typography variant="subtitle2">文件名推测</Typography>
+                <Typography variant="subtitle2">{t('guessed')}</Typography>
                 <Typography variant="caption" color="textSecondary">
-                  仅在本地推测，请核实后逐项采用。
+                  {t('localInfo')}
                 </Typography>
                 {predictions.map(([key, value]) => {
                   const chosen = fields[key] === value
                   return (
                     <div key={key} className={styles.prediction}>
                       <Typography variant="body2">
-                        {fieldLabels[key]} · {value}
+                        {t(key)} · {value}
                       </Typography>
                       <Button
                         size="small"
@@ -174,7 +170,13 @@ export default function TrackEditor({ track, onClose, onImported }) {
                         disabled={saving || chosen}
                         onClick={() => setFields({ ...fields, [key]: value })}
                       >
-                        {chosen ? '已采用' : '采用' + fieldLabels[key]}
+                        {t(
+                          chosen
+                            ? 'applied'
+                            : key === 'title'
+                              ? 'useTitle'
+                              : 'useArtist',
+                        )}
                       </Button>
                     </div>
                   )
@@ -182,7 +184,7 @@ export default function TrackEditor({ track, onClose, onImported }) {
               </div>
             )}
             <div className={styles.heading}>
-              <Typography variant="subtitle2">在线匹配</Typography>
+              <Typography variant="subtitle2">{t('online')}</Typography>
               <Button
                 color="primary"
                 variant="outlined"
@@ -191,16 +193,15 @@ export default function TrackEditor({ track, onClose, onImported }) {
                 onClick={() => setSearching(true)}
                 disabled={searching || saving}
               >
-                {searching ? '查询中…' : '查询匹配'}
+                {searching ? t('searching') : t('find')}
               </Button>
             </div>
             <Typography variant="caption" color="textSecondary">
-              点击查询会将原曲名和歌手发送至 iTunes，未匹配时再查询
-              MusicBrainz。也可以直接手动填写。
+              {t('matchInfo')}
             </Typography>
             {searching && <LinearProgress />}
             {candidates?.length === 0 && (
-              <Alert severity="info">未找到匹配，仍可手动填写。</Alert>
+              <Alert severity="info">{t('noHit')}</Alert>
             )}
             {candidates?.length > 0 && (
               <List dense disablePadding className={styles.candidates}>
@@ -218,7 +219,7 @@ export default function TrackEditor({ track, onClose, onImported }) {
                       secondary={[
                         item.album,
                         item.year,
-                        item.track && '第 ' + item.track + ' 首',
+                        item.track && t('trackNumber', { number: item.track }),
                         item.duration && formatDuration(item.duration),
                         item.source,
                       ]
@@ -226,31 +227,31 @@ export default function TrackEditor({ track, onClose, onImported }) {
                         .join(' · ')}
                     />
                     <Typography color="primary" variant="body2">
-                      采用
+                      {t('apply')}
                     </Typography>
                   </ListItem>
                 ))}
               </List>
             )}
             <div className={styles.heading}>
-              <Typography variant="subtitle2">副本标签</Typography>
+              <Typography variant="subtitle2">{t('fields')}</Typography>
               <Button
                 size="small"
                 color="primary"
                 onClick={() => setFields(readFields(track))}
                 disabled={saving}
               >
-                恢复原标签
+                {t('reset')}
               </Button>
             </div>
             <div className={styles.fields}>
-              {Object.entries(fieldLabels).map(([key, label]) => (
+              {Object.keys(fieldLabels).map((key) => (
                 <TextField
                   id={`studio-${key}`}
                   variant="outlined"
                   size="small"
                   key={key}
-                  label={label}
+                  label={t(key)}
                   value={fields[key]}
                   disabled={saving}
                   onChange={(event) =>
@@ -268,7 +269,7 @@ export default function TrackEditor({ track, onClose, onImported }) {
                 />
               }
               disabled={saving}
-              label="自动补封面"
+              label={t('cover')}
             />
             <FormControlLabel
               control={
@@ -279,19 +280,18 @@ export default function TrackEditor({ track, onClose, onImported }) {
                 />
               }
               disabled={saving}
-              label="自动补歌词"
+              label={t('lyrics')}
             />
             <Typography variant="body2" color="textSecondary">
-              标签可留空。导入只写入整理库副本，原文件保持不变。
-              勾选后会在导入时查询对应内容。{privacy}
+              {t('saveInfo')} {t('privacy')}
             </Typography>
-            {error && <Alert severity="error">{error}</Alert>}
+            {error && <Alert severity="error">{message(error)}</Alert>}
           </>
         )}
       </DialogContent>
       <DialogActions className={styles.actions}>
         <Button onClick={onClose} disabled={saving}>
-          {result ? '完成' : '取消'}
+          {result ? t('finish') : t('cancel')}
         </Button>
         {!result && (
           <Button
@@ -300,7 +300,7 @@ export default function TrackEditor({ track, onClose, onImported }) {
             disabled={saving || searching || track.imported}
             onClick={saveCopy}
           >
-            {saving ? '正在复制…' : '导入整理库'}
+            {saving ? t('saving') : t('save')}
           </Button>
         )}
       </DialogActions>

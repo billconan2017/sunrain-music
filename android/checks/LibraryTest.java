@@ -53,7 +53,8 @@ public final class LibraryTest {
             @Override protected URLConnection openConnection(URL u) { return new Connection(u); }
         });
         for (String bad : new String[]{"ftp://test","server:8000","https://user@test","https://test?u=abc","https://test#secret"}) {
-            try { Library.address(bad); throw new AssertionError(); } catch (Library.Error expected) { count++; }
+            try { Library.address(bad); throw new AssertionError(); }
+            catch (Library.Error expected) { check(expected.issue==Library.Issue.ADDRESS); }
         }
         check(Library.address("  "+SERVER+"/app/ ").equals(SERVER));
         payload=new JSONObject().put("username",NAME).put("subsonicSalt","abc")
@@ -83,10 +84,22 @@ public final class LibraryTest {
         check(api.lyrics(item).isEmpty());
         payload="{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":40}}}";
         try { api.browse(TRACKS,"",0); throw new AssertionError(); }
-        catch (Library.Error ex) { check(ex.getMessage().contains("失效")); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.EXPIRED); }
         code=401;
         try { Library.login(SERVER,NAME,PASS); throw new AssertionError(); }
-        catch (Library.Error ex) { check(ex.getMessage().contains("密码")); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.WRONG_LOGIN); }
+        code=503;
+        try { api.browse(ALBUMS,"",0); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.HTTP && ex.code==503); }
+        code=200;
+        payload="{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":70}}}";
+        try { api.browse(TRACKS,"",0); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.API && ex.code==70); }
+        try { Library.login(SERVER,NAME,""); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.EMPTY_LOGIN); }
+        success("\"searchResult3\":{\"song\":[{\"id\":\"no-tags\"}]}");
+        Library.Item bare=api.browse(TRACKS,"",0).get(0);
+        check(bare.artist.isEmpty() && bare.title.isEmpty());
         System.out.println("Library mock checks passed: "+count);
     }
 }

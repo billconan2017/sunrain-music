@@ -1,4 +1,6 @@
 import { SelectInput, useLocale, useSetLocale, useTranslate } from 'react-admin'
+import { useEffect } from 'react'
+import { useForm } from 'react-final-form'
 import { useGetLanguageChoices } from '../i18n'
 import { HelpMsg } from './HelpMsg'
 import { docsUrl, openInNewTab } from '../utils'
@@ -10,6 +12,10 @@ export const SelectLanguage = (props) => {
   const setLocale = useSetLocale()
   const locale = useLocale()
   const { choices } = useGetLanguageChoices()
+  const form = useForm()
+  useEffect(() => {
+    form.change('language', locale)
+  }, [form, locale])
 
   choices.push({
     id: helpKey,
@@ -29,10 +35,7 @@ export const SelectLanguage = (props) => {
           openInNewTab(docsUrl('/docs/developers/translations/'))
           return
         }
-        setLocale(event.target.value).then(() => {
-          localStorage.setItem('locale', event.target.value)
-          document.documentElement.lang = event.target.value
-        })
+        setLocale(event.target.value)
       }}
     />
   )

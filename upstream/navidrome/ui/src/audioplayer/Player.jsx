@@ -14,7 +14,6 @@ import ReactJkMusicPlayer from 'navidrome-music-player'
 import 'navidrome-music-player/assets/index.css'
 import useCurrentTheme from '../themes/useCurrentTheme'
 import config from '../config'
-import { APP_NAME } from '../consts'
 import useStyle from './styles'
 import AudioTitle from './AudioTitle'
 import {
@@ -35,6 +34,7 @@ import { calculateGain } from '../utils/calculateReplayGain'
 const Player = () => {
   const theme = useCurrentTheme()
   const translate = useTranslate()
+  const appName = translate('sunrain.appName')
   const playerTheme = theme.player?.theme || 'dark'
   const dataProvider = useDataProvider()
   const playerState = useSelector((state) => state.player)
@@ -163,7 +163,7 @@ const Player = () => {
   const onAudioProgress = useCallback(
     (info) => {
       if (info.ended) {
-        document.title = APP_NAME
+        document.title = appName
       }
 
       const progress = (info.currentTime / info.duration) * 100
@@ -190,7 +190,7 @@ const Player = () => {
         setScrobbled(true)
       }
     },
-    [startTime, scrobbled, nextSong, preloaded],
+    [appName, startTime, scrobbled, nextSong, preloaded],
   )
 
   const onAudioVolumeChange = useCallback(
@@ -213,7 +213,7 @@ const Player = () => {
       }
       if (info.duration) {
         const song = info.song
-        document.title = `${song.title} - ${song.artist} - ${APP_NAME}`
+        document.title = `${song.title} - ${song.artist} - ${appName}`
         if (!info.isRadio) {
           const pos = startTime === null ? null : Math.floor(info.currentTime)
           subsonic.nowPlaying(info.trackId, pos)
@@ -235,7 +235,7 @@ const Player = () => {
         }
       }
     },
-    [context, dispatch, showNotifications, startTime],
+    [appName, context, dispatch, showNotifications, startTime],
   )
 
   const onAudioPlayTrackChange = useCallback(() => {
@@ -278,9 +278,13 @@ const Player = () => {
     })
   }, [dispatch])
 
-  if (!visible) {
-    document.title = APP_NAME
-  }
+  const song = playerState.current?.song
+  useEffect(() => {
+    document.title =
+      visible && song
+        ? [song.title, song.artist, appName].filter(Boolean).join(' - ')
+        : appName
+  }, [visible, appName, song])
 
   const handlers = useMemo(
     () => keyHandlers(audioInstance, playerState),

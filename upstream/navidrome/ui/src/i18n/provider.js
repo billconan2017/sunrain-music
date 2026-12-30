@@ -1,27 +1,37 @@
 import polyglotI18nProvider from 'ra-i18n-polyglot'
 import deepmerge from 'deepmerge'
 import dataProvider from '../dataProvider'
+import config from '../config'
 import en from './en.json'
-import { i18nProvider } from './index'
+import zh from './zh-Hans.json'
+import { chinese, english } from './sunrain'
 
-// Only returns current selected locale if its translations are found in localStorage
-const defaultLocale = function () {
-  const locale = localStorage.getItem('locale')
-  const current = JSON.parse(localStorage.getItem('translation'))
-  if (current && current.id === locale) {
-    // Asynchronously reload the translation from the server
-    retrieveTranslation(locale).then(() => {
-      i18nProvider.changeLocale(locale)
-    })
-    return locale
+// Both primary locales must load synchronously, including on the login screen.
+const bundled = { en, 'zh-Hans': zh }
+
+function cachedTranslation(locale) {
+  try {
+    const current = JSON.parse(localStorage.getItem('translation'))
+    if (current?.id === locale) return JSON.parse(current.data)
+  } catch {
+    // Ignore an incomplete cache and reload the selected language.
   }
-  return 'en'
+}
+
+function initialLanguage() {
+  const requested = localStorage.getItem('locale') || config.defaultLanguage
+  if (
+    Object.prototype.hasOwnProperty.call(bundled, requested) ||
+    cachedTranslation(requested)
+  )
+    return requested
+  return 'zh-Hans'
 }
 
 export function retrieveTranslation(locale) {
   return dataProvider.getOne('translation', { id: locale }).then((res) => {
     localStorage.setItem('translation', JSON.stringify(res.data))
-    return prepareLanguage(JSON.parse(res.data.data))
+    return prepareLanguage(JSON.parse(res.data.data), locale)
   })
 }
 
@@ -40,7 +50,7 @@ const removeEmpty = (obj) => {
   }
 }
 
-const prepareLanguage = (lang) => {
+const prepareLanguage = (lang, locale) => {
   removeEmpty(lang)
   // Make "albumSong" and "playlistTrack" resource use the same translations as "song"
   lang.resources.albumSong = lang.resources.song
@@ -48,19 +58,26 @@ const prepareLanguage = (lang) => {
   // ra.boolean.null should always be empty
   lang.ra.boolean.null = ''
   // Fallback to english translations
-  return deepmerge(en, lang)
+  return {
+    ...deepmerge(en, lang),
+    sunrain: locale.startsWith('zh') ? chinese : english,
+  }
 }
 
-export default polyglotI18nProvider((locale) => {
-  // English is bundled
-  if (locale === 'en') {
-    return prepareLanguage(en)
-  }
-  // If the requested locale is in already loaded, return it
-  const current = JSON.parse(localStorage.getItem('translation'))
-  if (current && current.id === locale) {
-    return prepareLanguage(JSON.parse(current.data))
-  }
-  // If not, get it from the server, and store it in localStorage
-  return retrieveTranslation(locale)
-}, defaultLocale())
+const provider = polyglotI18nProvider((locale) => {
+  const language = Object.prototype.hasOwnProperty.call(bundled, locale)
+    ? bundled[locale]
+    : cachedTranslation(locale)
+  return language
+    ? prepareLanguage(language, locale)
+    : retrieveTranslation(locale)
+}, initialLanguage())
+
+export default {
+  ...provider,
+  async changeLocale(locale) {
+    await provider.changeLocale(locale)
+    localStorage.setItem('locale', locale)
+    document.documentElement.lang = locale
+  },
+}

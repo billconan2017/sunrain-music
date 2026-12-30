@@ -17,6 +17,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import static android.view.View.*;
 import static cn.sunrain.music.Skin.*;
+import static cn.sunrain.music.Words.s;
+import static cn.sunrain.music.Words.count;
 import static android.view.ViewGroup.LayoutParams.*;
 import static cn.sunrain.music.Library.Item;
 import static cn.sunrain.music.Library.Section;
@@ -35,6 +37,9 @@ public final class MainActivity extends Activity {
     private volatile Library api;
     private boolean bound, opened, lyricMode, dragging, active;
     private int pageId, lyricId;
+    private boolean loading, hasMore;
+    private Exception pageFailure;
+    private String lyricText;
     private String query="", albumTitle="", lyricFor="";
     private Section section=Section.TRACKS;
     private FrameLayout root, artworkBox;
@@ -67,7 +72,7 @@ public final class MainActivity extends Activity {
         @Override public void onServiceDisconnected(ComponentName name) {
             music = null;
             api = null;
-            waiting("正在重新连接播放器…");
+            waiting(s(R.string.reconnect));
         }
     };
     private void post(Runnable action) {
@@ -75,6 +80,8 @@ public final class MainActivity extends Activity {
     }
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        Words.load(this);
+        setTitle(s(R.string.app_name));
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
@@ -97,9 +104,9 @@ public final class MainActivity extends Activity {
             opened = saved.getBoolean("open");
             lyricMode = saved.getBoolean("lyrics");
         }
-        waiting("正在打开曲库…");
+        waiting(s(R.string.opening));
         bound = bindService(new Intent(this,PlaybackService.class),binding,BIND_AUTO_CREATE);
-        if (!bound) waiting("播放器启动失败，请重新打开应用");
+        if (!bound) waiting(s(R.string.player_start_failed));
     }
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
@@ -245,11 +252,43 @@ public final class MainActivity extends Activity {
     }
     private void toast(String s) { Toast.makeText(this,s,Toast.LENGTH_SHORT).show(); }
     private String problem(Exception e) {
-        if (e instanceof Library.Error) return e.getMessage();
-        if (e instanceof org.json.JSONException) return "响应格式异常，请确认服务器地址和版本";
-        return "无法连接音乐服务器，请检查网络与地址";
+        if (e instanceof Library.Error) return Words.describe((Library.Error)e);
+        if (e instanceof org.json.JSONException) return s(R.string.bad_response);
+        return s(R.string.unreachable);
+    }
+    private TextView languageButton(boolean compact,Runnable change) {
+        TextView t=button(s(compact?R.string.language_compact:R.string.language_picker),change);
+        t.setContentDescription(s(R.string.language));
+        t.setTextColor(AMBER);
+        paint(t,compact?0x10162735:PANEL,15);
+        pad(t,compact?4:8,0);
+        t.setAutoSizeTextTypeUniformWithConfiguration(11,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        return t;
+    }
+    private void toggleLanguage() {
+        keyboardOff();
+        Words.toggle(this);
+        setTitle(s(R.string.app_name));
+    }
+    private void switchLibraryLanguage() {
+        if (api==null || music==null) return;
+        String draft=search.getText().toString();
+        int first=list.getFirstVisiblePosition();
+        int top=list.getChildCount()==0?0:list.getChildAt(0).getTop();
+        int lyricOffset=lyrics.getScrollY();
+        toggleLanguage();
+        // Keep the service, the selected tab, loaded pages and any in-flight requests.
+        library(api,true);
+        search.setText(draft);
+        search.setSelection(search.length());
+        music.refreshLanguage();
+        if (!items.isEmpty() && first>=0) list.setSelectionFromTop(first,top);
+        if (lyricMode && opened) lyrics.post(() -> lyrics.scrollTo(0,lyricOffset));
     }
     private void login() {
+        login(BuildOptions.DEFAULT_SERVER,"","",true);
+    }
+    private void login(String address,String account,CharSequence draft,boolean keep) {
         opened = lyricMode = false;
         root.removeAllViews();
         ScrollView scroll = new ScrollView(this);
@@ -267,32 +306,34 @@ public final class MainActivity extends Activity {
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.logo);
         head.addView(logo,new FrameLayout.LayoutParams(dp(92),dp(92),Gravity.CENTER));
-        center(put(column,text("Sunrain 音乐",30,TEXT,true),FILL,WRAP));
+        center(put(column,text(s(R.string.app_name),30,TEXT,true),FILL,WRAP));
         gap(column,4);
-        center(put(column,text("登录你的私人曲库",15,DIM,false),FILL,WRAP));
+        center(put(column,text(s(R.string.welcome),15,DIM,false),FILL,WRAP));
         gap(column,22);
-        put(column,text("音乐服务器",13,MINT,true),FILL,27);
-        EditText host = put(column,entry("https://你的服务器地址",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI),FILL,54);
-        host.setContentDescription("音乐服务器根地址");
+        put(column,text(s(R.string.server),13,MINT,true),FILL,27);
+        EditText host = put(column,entry(s(R.string.server_hint),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI),FILL,54);
+        host.setContentDescription(s(R.string.server_label));
         host.setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_NO);
         host.setSaveEnabled(false);
         lead(host,R.drawable.server,DIM,19);
-        host.setText(BuildOptions.DEFAULT_SERVER);
+        host.setText(address);
         gap(column,12);
-        put(column,text("曲库账号",13,MINT,true),FILL,27);
-        EditText name = put(column,entry("用户名",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS),FILL,54);
+        put(column,text(s(R.string.account),13,MINT,true),FILL,27);
+        EditText name = put(column,entry(s(R.string.username),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS),FILL,54);
         name.setAutofillHints(AUTOFILL_HINT_USERNAME);
+        name.setText(account);
         lead(name,R.drawable.person,DIM,19);
         gap(column,12);
         FrameLayout passwordRow=put(column,new FrameLayout(this),FILL,54);
-        EditText password = entry("密码",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText password = entry(s(R.string.password),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         passwordRow.addView(password);
         password.setPadding(dp(15),0,dp(54),0);
         lead(password,R.drawable.lock,DIM,19);
         password.setAutofillHints(AUTOFILL_HINT_PASSWORD);
         password.setSaveEnabled(false);
+        password.setText(draft);
         password.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        ImageButton reveal = icon(R.drawable.eye,"显示密码",() -> {});
+        ImageButton reveal = icon(R.drawable.eye,s(R.string.show_password),() -> {});
         passwordRow.addView(reveal,new FrameLayout.LayoutParams(dp(50),dp(50),Gravity.END|Gravity.CENTER_VERTICAL));
         reveal.setColorFilter(DIM);
         pad(reveal,14,14);
@@ -303,18 +344,25 @@ public final class MainActivity extends Activity {
             password.setTransformationMethod(show?null:android.text.method.PasswordTransformationMethod.getInstance());
             password.setSelection(cursor<0?password.length():Math.min(password.length(),cursor));
             reveal.setImageResource(show?R.drawable.eye_off:R.drawable.eye);
-            reveal.setContentDescription(show?"隐藏密码":"显示密码");
+            reveal.setContentDescription(show?s(R.string.hide_password):s(R.string.show_password));
         });
         CheckBox remember=put(column,new CheckBox(this),FILL,48);
-        remember.setChecked(true);
-        remember.setText(" 在此设备上保持登录");
+        remember.setChecked(keep);
+        remember.setText(" "+s(R.string.remember));
+        TextView language=languageButton(false,() -> {
+            toggleLanguage();
+            if (music!=null) music.refreshLanguage();
+            login(host.getText().toString(),name.getText().toString(),new StringBuilder(password.getText()),remember.isChecked());
+            password.getText().clear();
+        });
+        head.addView(language,new FrameLayout.LayoutParams(dp(85),dp(44),Gravity.END|Gravity.TOP));
         remember.setTextSize(14);
         remember.setTextColor(DIM);
         TextView message = put(column,text("",13,ERR,false),FILL,WRAP);
         message.setVisibility(GONE);
         message.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         message.setPadding(0,0,0,dp(10));
-        TextView submit = put(column,line("登录曲库",16,INK,true),FILL,54);
+        TextView submit = put(column,line(s(R.string.sign_in),16,INK,true),FILL,54);
         center(submit);
         accent(submit,17);
         submit.setFocusable(true);
@@ -325,8 +373,8 @@ public final class MainActivity extends Activity {
             String secret = password.getText().toString();
             if (reveal.isSelected()) reveal.performClick();
             message.setVisibility(GONE);
-            for (View field:new View[]{host,name,password,reveal,remember,submit}) field.setEnabled(false);
-            submit.setText("正在连接…");
+            for (View field:new View[]{host,name,password,reveal,remember,submit,language}) field.setEnabled(false);
+            submit.setText(s(R.string.connecting));
             requests.execute(() -> {
                 try {
                     Library loggedIn = Library.login(base,user,secret);
@@ -335,7 +383,7 @@ public final class MainActivity extends Activity {
                         password.setText("");
                         if (remember.isChecked()) {
                             try { Vault.save(this,loggedIn); }
-                            catch (Exception e) { Vault.clear(this); toast("本机无法加密保存，本次登录仅临时有效"); }
+                            catch (Exception e) { Vault.clear(this); toast(s(R.string.no_storage)); }
                         } else Vault.clear(this);
                         library(loggedIn);
                     });
@@ -343,8 +391,8 @@ public final class MainActivity extends Activity {
                     post(() -> {
                         message.setText(problem(ex));
                         message.setVisibility(VISIBLE);
-                        submit.setText("登录曲库");
-                        for (View field:new View[]{host,name,password,reveal,remember,submit}) field.setEnabled(true);
+                        submit.setText(s(R.string.sign_in));
+                        for (View field:new View[]{host,name,password,reveal,remember,submit,language}) field.setEnabled(true);
                     });
                 }
             });
@@ -362,15 +410,15 @@ public final class MainActivity extends Activity {
     private void securityNote(TextView note,String address) {
         boolean http=address.trim().toLowerCase(Locale.ROOT).startsWith("http://");
         note.setTextColor(http?AMBER:DIM);
-        note.setText(http?"HTTP 会明文传输密码，请仅在可信内网使用。":"远程连接请使用 HTTPS。保持登录时，播放凭据会加密保存在本机。");
+        note.setText(http?s(R.string.http_warning):s(R.string.https_hint));
     }
     private abstract static class OnTextChange implements TextWatcher {
         @Override public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
         @Override public void onTextChanged(CharSequence s,int start,int before,int count) {}
     }
     private void logout() {
-        new AlertDialog.Builder(this).setTitle("退出当前账号？").setMessage("将停止播放并清除本机登录凭据。")
-                .setNegativeButton("取消",null).setPositiveButton("退出登录",(d,i) -> {
+        new AlertDialog.Builder(this).setTitle(s(R.string.logout_title)).setMessage(s(R.string.logout_note))
+                .setNegativeButton(s(R.string.cancel),null).setPositiveButton(s(R.string.logout),(d,i) -> {
                     pageId++; lyricId++;
                     api = null;
                     music.end();
@@ -380,6 +428,8 @@ public final class MainActivity extends Activity {
                     cache.evictAll();
                     section = Section.TRACKS;
                     query = albumTitle = lyricFor = "";
+                    pageFailure = null;
+                    lyricText = null;
                     items.clear();
                     home = player = null;
                     tintedCover = null;
@@ -388,24 +438,27 @@ public final class MainActivity extends Activity {
     }
     private void studio() {
         try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(api.base+"/app/#/studio"))); }
-        catch (ActivityNotFoundException e) { toast("请安装浏览器后再打开管理页"); }
+        catch (ActivityNotFoundException e) { toast(s(R.string.no_browser)); }
     }
     private void menu(View anchor) {
         PopupMenu popup = new PopupMenu(this,anchor);
-        popup.getMenu().add(0,1,0,"刷新曲库");
-        if (music.current!=null) popup.getMenu().add(0,2,1,"停止播放");
-        popup.getMenu().add(0,3,2,"退出或更换服务器");
+        popup.getMenu().add(0,1,0,s(R.string.reload));
+        if (music.current!=null) popup.getMenu().add(0,2,1,s(R.string.stop_player));
+        popup.getMenu().add(0,4,2,s(R.string.language_picker));
+        popup.getMenu().add(0,3,3,s(R.string.change_server));
         popup.setOnMenuItemClickListener(row -> {
             switch(row.getItemId()) {
                 case 1: select(section,query); break;
                 case 2: music.end(); break;
                 case 3: logout(); break;
+                case 4: switchLibraryLanguage(); break;
             }
             return true;
         });
         popup.show();
     }
-    private void library(Library server) {
+    private void library(Library server) { library(server,false); }
+    private void library(Library server,boolean keepPage) {
         api = server;
         music.library = api;
         root.removeAllViews();
@@ -418,25 +471,30 @@ public final class MainActivity extends Activity {
         LinearLayout header = put(home,box(true),FILL,compact?48:60);
         ImageView mark = put(header,new ImageView(this),45,45);
         mark.setImageResource(R.drawable.logo);
-        TextView brand=put(header,line("Sunrain 音乐",19,TEXT,true),0,FILL,1);
+        boolean wideHeader=getResources().getConfiguration().screenWidthDp>=410;
+        TextView brand=put(header,line(wideHeader?s(R.string.app_name):"Sunrain",19,TEXT,true),0,FILL,1);
+        brand.setAutoSizeTextTypeUniformWithConfiguration(13,19,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         brand.setPadding(dp(4),0,0,0);
-        TextView manage=put(header,button("整理",this::studio),74,46);
-        manage.setContentDescription("在浏览器打开刮削整理");
+        put(header,languageButton(true,this::switchLibraryLanguage),46,46);
+        TextView manage=put(header,button(s(R.string.studio),this::studio),Words.english()?79:67,46);
+        manage.setAutoSizeTextTypeUniformWithConfiguration(11,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        pad(manage,4,0);
+        manage.setContentDescription(s(R.string.open_studio));
         manage.setCompoundDrawablesRelative(null,null,glyph(R.drawable.external,MINT,16),null);
         manage.setCompoundDrawablePadding(dp(3));
         paint(manage,Color.TRANSPARENT,14);
-        ImageButton settings = put(header,icon(R.drawable.more,"更多选项",() -> {}),48,48);
+        ImageButton settings = put(header,icon(R.drawable.more,s(R.string.more_options),() -> {}),48,48);
         settings.setOnClickListener(this::menu);
         gap(home,compact?0:8);
         LinearLayout bar = put(home,box(true),FILL,48);
         bar.setBackground(surface(0xff122c3b,PANEL,dp(16),0xff294151));
-        search = put(bar,entry("歌曲、歌手或专辑",InputType.TYPE_CLASS_TEXT),0,FILL,1);
+        search = put(bar,entry(s(R.string.search_hint),InputType.TYPE_CLASS_TEXT),0,FILL,1);
         search.setBackground(null);
         search.setPadding(dp(14),0,0,0);
         lead(search,R.drawable.search,DIM,20);
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         search.setOnEditorActionListener((v,id,event) -> { search(); return true; });
-        clearSearch=put(bar,icon(R.drawable.clear,"清空搜索",() -> {
+        clearSearch=put(bar,icon(R.drawable.clear,s(R.string.clear_search),() -> {
             search.setText("");
             if (section==Section.TRACKS && !query.isEmpty()) select(Section.TRACKS,"");
         }),42,46);
@@ -448,15 +506,16 @@ public final class MainActivity extends Activity {
                 clearSearch.setVisibility(value.length()==0?GONE:VISIBLE);
             }
         });
-        TextView searchButton=put(bar,button("搜索",this::search),61,FILL);
+        TextView searchButton=put(bar,button(s(R.string.search),this::search),Words.english()?75:61,FILL);
         paint(searchButton,Color.TRANSPARENT,15);
         gap(home,compact?5:14);
         tabs = put(home,box(true),FILL,46);
-        String[] titles = {"歌曲","专辑","收藏","随机"};
+        String[] titles = {s(R.string.songs),s(R.string.albums),s(R.string.favorites),s(R.string.shuffle)};
         for (int i=0;i<titles.length;i++) {
             Section tab=Section.values()[i];
             TextView switcher=put(tabs,button(titles[i],() -> select(tab,"")),0,FILL,1);
             pad(switcher,4,0);
+            switcher.setAutoSizeTextTypeUniformWithConfiguration(11,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         }
         albumBar = put(home,button("",() -> select(Section.ALBUMS,"")),FILL,46);
         albumBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -469,7 +528,7 @@ public final class MainActivity extends Activity {
         list.setDivider(null);
         list.setVerticalScrollBarEnabled(false);
         list.setSelector(new ColorDrawable(Color.TRANSPARENT));
-        footer = button("加载更多",() -> load(true));
+        footer = button(s(R.string.load_more),() -> load(true));
         // ListView may mirror its adapter's enabled state to the footer row during layout.
         // Keep the action inside a separate row so only load() can enable the button.
         FrameLayout footerRow = new FrameLayout(this);
@@ -480,7 +539,10 @@ public final class MainActivity extends Activity {
         list.setAdapter(rows);
         makeMini();
         makePlayer();
-        select(section,query);
+        if (keepPage) {
+            displaySection(section,query);
+            renderPage();
+        } else select(section,query);
         refresh();
         expand(opened && music.current!=null);
     }
@@ -488,6 +550,11 @@ public final class MainActivity extends Activity {
     private void select(Section tab,String value) {
         section = tab;
         query = value;
+        displaySection(tab,value);
+        items.clear();
+        load(false);
+    }
+    private void displaySection(Section tab,String value) {
         keyboardOff();
         search.clearFocus();
         search.setText(tab == Section.TRACKS ? value : "");
@@ -496,57 +563,61 @@ public final class MainActivity extends Activity {
             boolean checked = i == tab.ordinal();
             if (checked) accent(t,15); else paint(t,Color.TRANSPARENT,15);
             t.setTextColor(checked?INK:DIM);
-            if (getResources().getConfiguration().screenWidthDp>=340 && getResources().getConfiguration().fontScale<=1.15f) {
+            if (getResources().getConfiguration().screenWidthDp>=(Words.english()?435:340) && getResources().getConfiguration().fontScale<=1.15f) {
                 int[] icons={R.drawable.tracks,R.drawable.albums,R.drawable.heart,R.drawable.shuffle};
                 lead(t,icons[i],checked?INK:DIM,17);
                 t.setCompoundDrawablePadding(dp(5));
             }
             t.setSelected(checked);
         }
-        albumBar.setText(albumTitle);
+        albumBar.setText(albumTitle.isEmpty()?s(R.string.untitled):albumTitle);
         albumBar.setVisibility(tab==Section.ALBUM?VISIBLE:GONE);
         tabs.setVisibility(tab==Section.ALBUM?GONE:VISIBLE);
-        items.clear();
+    }
+    private void renderPage() {
+        boolean empty=items.isEmpty();
+        list.setVisibility(empty?GONE:VISIBLE);
+        hint.setVisibility(empty?VISIBLE:GONE);
+        if (empty) {
+            hint.setEnabled(!loading);
+            if (loading) hint.setText(s(R.string.loading_library));
+            else if (pageFailure!=null) hint.setText(problem(pageFailure)+"\n"+s(R.string.retry));
+            else hint.setText(s(section==Section.FAVORITES?R.string.empty_favorites:
+                    query.isEmpty()?R.string.empty_library:R.string.no_results));
+        } else {
+            boolean actionable=!loading && (hasMore || pageFailure!=null);
+            footer.setEnabled(actionable);
+            footer.setText(loading?s(R.string.loading):pageFailure!=null?s(R.string.failed_more):
+                    hasMore?s(R.string.load_more):count(R.plurals.item_count,items.size()));
+            footer.setTextColor(actionable?MINT:DIM);
+        }
         rows.notifyDataSetChanged();
-        list.setVisibility(GONE);
-        hint.setVisibility(VISIBLE);
-        hint.setText("正在读取曲库…");
-        hint.setEnabled(false);
-        load(false);
     }
     private void load(boolean more) {
         int ticket=++pageId, start=items.size();
         Library server = api;
         Section tab = section;
         String term = query;
-        footer.setEnabled(false);
-        footer.setText("加载中…");
+        loading=true;
+        pageFailure=null;
+        renderPage();
         requests.execute(() -> {
             try {
                 List<Item> batch = server.browse(tab,term,start);
                 post(() -> {
                     if (ticket!=pageId || api!=server) return;
                     items.addAll(batch);
-                    boolean next = (tab==Section.TRACKS || tab==Section.ALBUMS) && batch.size()==Library.PAGE;
-                    footer.setEnabled(next);
-                    footer.setText(next?"加载更多":"共 "+items.size()+" 项");
-                    footer.setTextColor(next?MINT:DIM);
-                    if (items.isEmpty()) {
-                        hint.setEnabled(true);
-                        hint.setText(tab==Section.FAVORITES?"还没有收藏歌曲\n轻触刷新":
-                                term.isEmpty()?"曲库中暂无可播放内容\n轻触刷新":"没有找到歌曲，请换个关键词");
-                    } else {
-                        hint.setVisibility(GONE);
-                        list.setVisibility(VISIBLE);
-                        rows.notifyDataSetChanged();
-                        if (!more) list.setSelection(0);
-                    }
+                    loading=false;
+                    hasMore=(tab==Section.TRACKS || tab==Section.ALBUMS) && batch.size()==Library.PAGE;
+                    renderPage();
+                    if (!more) list.setSelection(0);
                 });
             } catch(Exception e) {
                 post(() -> {
                     if (ticket!=pageId || api!=server) return;
-                    if (more) { footer.setEnabled(true); footer.setText("加载失败，点此重试"); }
-                    else { hint.setEnabled(true); hint.setText(problem(e)+"\n轻触重试"); }
+                    loading=false;
+                    pageFailure=e;
+                    renderPage();
                 });
             }
         });
@@ -576,9 +647,9 @@ public final class MainActivity extends Activity {
             title.setTextColor(current?MINT:TEXT);
             title.setCompoundDrawablesRelative(null,null,null,null);
             if (current) lead(title,R.drawable.tracks,AMBER,16);
-            title.setText(song.title);
-            artist.setText(song.artist+(song.album.isEmpty() ? "" : "  ·  "+song.album));
-            time.setText(song.collection?song.count+" 首  ›":time(song.duration*1000));
+            title.setText(Words.title(song));
+            artist.setText(Words.artist(song)+(song.album.isEmpty() ? "" : "  ·  "+song.album));
+            time.setText(song.collection?count(R.plurals.track_count,song.count)+"  ›":time(song.duration*1000));
             time.setTextColor(current?AMBER:DIM);
             time.setFontFeatureSettings("tnum");
             thumbnail(this,song);
@@ -642,16 +713,17 @@ public final class MainActivity extends Activity {
         LinearLayout row=put(mini,box(true),FILL,0,1);
         pad(row,10,0);
         mini.setOnClickListener(v -> expand(true));
+        mini.setContentDescription(s(R.string.open_player));
         miniArt=put(row,art(13),52,52);
         LinearLayout labels=put(row,box(false),0,FILL,1);
         pad(labels,10,0);
         miniTitle=put(labels,line("",15,TEXT,true),FILL,WRAP);
         gap(labels,2);
         miniArtist=put(labels,line("",13,DIM,false),FILL,WRAP);
-        miniToggle=put(row,icon(R.drawable.play,"播放",() -> music.toggle()),46,46);
+        miniToggle=put(row,icon(R.drawable.play,s(R.string.play),() -> music.toggle()),46,46);
         miniToggle.setColorFilter(INK);
         accent(miniToggle,24);
-        put(row,icon(R.drawable.next,"下一首",() -> music.skip(1)),48,48);
+        put(row,icon(R.drawable.next,s(R.string.next),() -> music.skip(1)),48,48);
         miniProgress=put(mini,new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal),FILL,3);
         miniProgress.setProgressTintList(ColorStateList.valueOf(MINT));
         miniProgress.setProgressBackgroundTintList(ColorStateList.valueOf(0x30000000));
@@ -662,14 +734,16 @@ public final class MainActivity extends Activity {
         player.setPadding(dp(20),dp(6),dp(20),dp(12));
         root.addView(player);
         LinearLayout top=put(player,box(true),FILL,48);
-        put(top,icon(R.drawable.down,"收起播放器",() -> expand(false)),48,48);
+        put(top,icon(R.drawable.down,s(R.string.collapse),() -> expand(false)),48,48);
         LinearLayout title=put(top,box(true),0,FILL,1);
         title.setGravity(Gravity.CENTER);
         queue=put(title,button("",this::openQueue),WRAP,46);
         queue.setTextColor(TEXT);
+        queue.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         lead(queue,R.drawable.queue,MINT,19);
         paint(queue,Color.TRANSPARENT,18);
-        put(top,icon(R.drawable.stop,"停止播放",() -> music.end()),48,48);
+        put(top,languageButton(true,this::switchLibraryLanguage),46,46);
+        put(top,icon(R.drawable.stop,s(R.string.stop_player),() -> music.end()),48,48);
         boolean wide=getResources().getConfiguration().orientation==
                 android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         LinearLayout info=player;
@@ -701,18 +775,20 @@ public final class MainActivity extends Activity {
         pad(words,12,26);
         lyrics.addView(words);
         bigArt.setOnClickListener(v -> showLyrics(true));
-        bigArt.setContentDescription("查看歌词");
+        bigArt.setContentDescription(s(R.string.show_lyrics));
         gap(info,8);
         songTitle=put(info,line("",24,TEXT,true),FILL,WRAP);
         gap(info,3);
         songArtist=put(info,line("",15,DIM,false),FILL,WRAP);
-        details=put(info,line("",12,AMBER,false),FILL,26);
+        details=put(info,text("",12,AMBER,false),FILL,34);
+        details.setMaxLines(2);
+        details.setAutoSizeTextTypeUniformWithConfiguration(10,12,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         lead(details,R.drawable.speaker,AMBER,15);
         timeline=put(info,new SeekBar(this),FILL,40);
         timeline.setThumbTintList(ColorStateList.valueOf(MINT));
         timeline.setProgressTintList(ColorStateList.valueOf(MINT));
         timeline.setProgressBackgroundTintList(ColorStateList.valueOf(0xff2b424f));
-        timeline.setContentDescription("播放进度");
+        timeline.setContentDescription(s(R.string.position));
         timeline.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onStartTrackingTouch(SeekBar v) { dragging=true; }
             @Override public void onProgressChanged(SeekBar v,int value,boolean byUser) {
@@ -728,14 +804,14 @@ public final class MainActivity extends Activity {
         elapsed.setTextColor(MINT);
         LinearLayout controls=put(info,box(true),FILL,86);
         controls.setGravity(Gravity.CENTER);
-        ImageButton prev=put(controls,icon(R.drawable.prev,"上一首",() -> music.skip(-1)),0,56,1);
+        ImageButton prev=put(controls,icon(R.drawable.prev,s(R.string.previous),() -> music.skip(-1)),0,56,1);
         prev.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        bigToggle=put(controls,icon(R.drawable.play,"播放",() -> music.toggle()),72,72);
+        bigToggle=put(controls,icon(R.drawable.play,s(R.string.play),() -> music.toggle()),72,72);
         pad(bigToggle,15,15);
         accent(bigToggle,36);
         bigToggle.setElevation(dp(5));
         bigToggle.setColorFilter(INK);
-        put(controls,icon(R.drawable.next,"下一首",() -> music.skip(1)),0,56,1);
+        put(controls,icon(R.drawable.next,s(R.string.next),() -> music.skip(1)),0,56,1);
         gap(info,6);
         LinearLayout modes=put(info,box(true),FILL,48);
         repeat=put(modes,button("",() -> {
@@ -744,9 +820,11 @@ public final class MainActivity extends Activity {
         }),0,48,1);
         put(modes,new Space(this),12,1);
         lyricButton=put(modes,button("",() -> showLyrics(!lyricMode)),0,48,1);
+        for(TextView option:new TextView[]{repeat,lyricButton})
+            option.setAutoSizeTextTypeUniformWithConfiguration(11,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
     }
     private void updateRepeat() {
-        repeat.setText(music.repeat?"单曲循环":"顺序播放");
+        repeat.setText(music.repeat?s(R.string.repeat_one):s(R.string.in_order));
         repeat.setTextColor(music.repeat?MINT:DIM);
         paint(repeat,music.repeat?0xff123a40:PANEL,16);
         lead(repeat,music.repeat?R.drawable.repeat_one:R.drawable.order,music.repeat?MINT:DIM,18);
@@ -758,13 +836,13 @@ public final class MainActivity extends Activity {
         String[] names=new String[tracks.size()];
         for (int i=0;i<names.length;i++) {
             Item track=tracks.get(i);
-            names[i]=(i+1)+"   "+track.title+"  ·  "+track.artist;
+            names[i]=(i+1)+"   "+Words.title(track)+"  ·  "+Words.artist(track);
         }
-        new AlertDialog.Builder(this).setTitle("播放队列  ·  "+names.length+" 首")
+        new AlertDialog.Builder(this).setTitle(s(R.string.queue_title,count(R.plurals.track_count,names.length)))
                 .setSingleChoiceItems(names,music.index(),(dialog,position) -> {
                     dialog.dismiss();
                     if (music!=null && music.current!=null) music.go(position);
-                }).setNegativeButton("关闭",null).show();
+                }).setNegativeButton(s(R.string.close),null).show();
     }
     private void tintPlayer(Bitmap cover) {
         tintedCover=cover;
@@ -793,16 +871,20 @@ public final class MainActivity extends Activity {
         lyricMode=show;
         bigArt.setVisibility(show?GONE:VISIBLE);
         lyrics.setVisibility(show?VISIBLE:GONE);
-        lyricButton.setText(show?"封面":"歌词");
+        lyricButton.setText(show?s(R.string.cover):s(R.string.lyrics));
         lyricButton.setTextColor(show?MINT:DIM);
         paint(lyricButton,show?0xff123a40:PANEL,16);
         lead(lyricButton,show?R.drawable.albums:R.drawable.lyrics,show?MINT:DIM,18);
         lyricButton.setSelected(show);
         if (!show || music.current==null) return;
         Item song=music.current;
-        if (lyricFor.equals(song.id)) return;
+        if (lyricFor.equals(song.id)) {
+            if (words.length()==0) displayLyrics();
+            return;
+        }
         lyricFor=song.id;
-        words.setText("正在读取歌词…");
+        lyricText=null;
+        displayLyrics();
         lyrics.scrollTo(0,0);
         int request=++lyricId;
         Library server=api;
@@ -810,17 +892,24 @@ public final class MainActivity extends Activity {
             try {
                 String body=server.lyrics(song);
                 post(() -> {
-                    if (request==lyricId && api==server) words.setText(body.isEmpty()?"这首歌暂无歌词":body);
+                    if (request==lyricId && api==server) {
+                        lyricText=body;
+                        displayLyrics();
+                    }
                 });
             } catch(Exception e) {
                 post(() -> {
                     if (request==lyricId && api==server) {
                         lyricFor="";
-                        words.setText("未能读取歌词，切换到封面再试");
+                        words.setText(s(R.string.failed_lyrics));
                     }
                 });
             }
         });
+    }
+    private void displayLyrics() {
+        words.setText(lyricText==null?s(R.string.loading_lyrics):
+                lyricText.isEmpty()?s(R.string.no_lyrics):lyricText);
     }
     private void refresh() {
         if (api==null || music==null || home==null) return;
@@ -828,15 +917,16 @@ public final class MainActivity extends Activity {
         rows.notifyDataSetChanged();
         mini.setVisibility(song==null?GONE:VISIBLE);
         if (song==null) { expand(false); return; }
-        queue.setText("播放队列   "+music.number());
-        miniTitle.setText(song.title);
-        songTitle.setText(song.title);
-        songArtist.setText(song.artist+(song.album.isEmpty()?"":"  ·  "+song.album));
-        String status=music.error.isEmpty() ? (music.buffering?"正在缓冲…":song.artist) : music.error;
+        queue.setText(s(R.string.queue_status,music.number()));
+        miniTitle.setText(Words.title(song));
+        songTitle.setText(Words.title(song));
+        songArtist.setText(Words.artist(song)+(song.album.isEmpty()?"":"  ·  "+song.album));
+        String error=music.error();
+        String status=error.isEmpty() ? (music.buffering?s(R.string.buffering):Words.artist(song)) : error;
         miniArtist.setText(status);
-        details.setTextColor(music.error.isEmpty()?AMBER:ERR);
-        details.setText(!music.error.isEmpty() || music.buffering ? status : music.converted ?
-                "MP3  ·  兼容播放，暂不支持拖动" : (song.format.isEmpty()?"":song.format+"  ·  ")+"原音频");
+        details.setTextColor(error.isEmpty()?AMBER:ERR);
+        details.setText(!error.isEmpty() || music.buffering ? status : music.converted ?
+                s(R.string.converted) : (song.format.isEmpty()?"":song.format+"  ·  ")+s(R.string.original));
         Bitmap art=music.artwork!=null ? music.artwork : cache.get(song.art);
         if (art!=tintedCover) tintPlayer(art);
         for (ImageView image : new ImageView[]{bigArt,miniArt}) {
@@ -845,7 +935,7 @@ public final class MainActivity extends Activity {
         }
         for (ImageButton button : new ImageButton[]{miniToggle,bigToggle}) {
             button.setImageResource(music.requested()?R.drawable.pause:R.drawable.play);
-            button.setContentDescription(music.requested()?"暂停":"播放");
+            button.setContentDescription(music.requested()?s(R.string.pause):s(R.string.play));
         }
         updateRepeat();
         if (opened) showLyrics(lyricMode);

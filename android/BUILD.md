@@ -1,6 +1,12 @@
-# Sunrain 音乐 Android 0.2.0
+# Sunrain 音乐 Android 0.2.1
 
-包名 `cn.sunrain.music`，内部版本号 3，支持 Android 8.0 及以上手机。应用使用原生 Java 界面。日出声波图标位于 `res/drawable/logo.xml`，配色、登录页插画和缺省封面位于 `src/cn/sunrain/music/Skin.java`。
+包名 `cn.sunrain.music`，内部版本号 4，支持 Android 8.0 及以上手机。应用使用原生 Java 界面。日出声波图标位于 `res/drawable/logo.xml`，配色、登录页插画和缺省封面位于 `src/cn/sunrain/music/Skin.java`。
+
+## 切换语言 / Language
+
+首次打开默认使用简体中文。登录页点「English」，曲库或播放页点顶部的「EN」。切回时点「简体中文」或「中文」。曲库右上角的更多菜单也提供语言选项。偏好保存在本机，退出账号后仍会保留。切换不会重启播放服务，也不翻译歌名、歌手、专辑名和歌词。桌面应用名称及系统自行绘制的媒体控件会受 Android 语言设置影响。浏览器中的整理页独立设置语言。
+
+The app starts in Simplified Chinese. Choose **English** on the sign-in screen or **EN** in the library or player. Choose **简体中文** or **中文** to switch back. This preference stays on your device after you sign out. Your music metadata and lyrics remain in their original language.
 
 ## 使用
 
@@ -31,13 +37,13 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `build/Sunrain-Music-0.2.0.apk` | 公开版，未内置服务器地址 |
-| `build/Sunrain-Music-0.2.0-local.apk` | 自用版，内置编译时指定的地址，请勿公开 |
+| `build/Sunrain-Music-0.2.1.apk` | 公开版，未内置服务器地址 |
+| `build/Sunrain-Music-0.2.1-local.apk` | 自用版，内置编译时指定的地址，请勿公开 |
 
 签名目录中包含密码文件与私钥，应安全备份并限制访问。源码归档时排除整个 `build/` 目录，其中可能含有自用版地址、中间代码和历史 APK。发布前核对包名、签名和 SHA-256。
 
 ## 检查
 
-构建脚本会检查 DEX 类、默认地址、APK 文件清单、文件对齐和签名。另可设置 `GSON_JAR` 或用 `-Gson` 指向本机的 Gson 2.10 JAR，运行 `./check.ps1`。本地模拟检查覆盖登录、地址与参数编码、搜索、分页、曲库读取、音频地址、歌词和失败处理，不发出网络请求。测试代码与 Gson 不进入 APK。
+构建脚本会检查 DEX 类、默认地址、APK 文件清单、文件对齐和签名。另可设置 `GSON_JAR` 或用 `-Gson` 指向本机的 Gson 2.10 JAR，运行 `./check.ps1`。本地模拟检查覆盖登录、地址与参数编码、搜索、分页、曲库读取、音频地址、歌词和失败处理，不发出网络请求。另会核对中英文字段、数字单复数、格式参数和语言切换按钮。测试代码与 Gson 不进入 APK。
 
-真机验收应另行覆盖安装、升级、登录、列表翻页、横竖屏显示、队列切换、播放与拖动、锁屏控制、耳机断开、退出登录和整理入口。
+真机验收应另行覆盖安装、升级、登录、中英文来回切换、重启后语言偏好、通知操作、列表翻页、横竖屏显示、队列切换、播放与拖动、锁屏控制、耳机断开、退出登录和整理入口。

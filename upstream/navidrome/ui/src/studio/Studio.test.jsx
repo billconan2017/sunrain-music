@@ -1,14 +1,35 @@
+import { TranslationProvider } from 'ra-core'
+import { Provider } from 'react-redux'
+import { createStore } from 'redux'
+import LanguageToggle from '../layout/LanguageToggle'
+import provider from '../i18n/provider'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { usePermissions } from 'react-admin'
 import httpClient from '../dataProvider/httpClient'
 import Studio from './Studio'
 import { missing } from './tracks'
 
-vi.mock('react-admin', () => ({
+vi.mock('react-admin', async () => ({
+  ...(await import('ra-core')),
   Title: () => null,
   usePermissions: vi.fn(),
 }))
+vi.mock('../dataProvider', () => ({ default: {} }))
 vi.mock('../dataProvider/httpClient', () => ({ default: vi.fn() }))
+
+function renderStudio() {
+  const store = createStore((state = {}) => state)
+  return render(
+    <Provider store={store}>
+      <TranslationProvider i18nProvider={provider}>
+        <>
+          <LanguageToggle />
+          <Studio />
+        </>
+      </TranslationProvider>
+    </Provider>,
+  )
+}
 
 const source = {
   id: 'test-1',
@@ -59,7 +80,7 @@ it('recognizes missing and placeholder album names', () => {
 
 it('does not read any tracks for regular users', () => {
   usePermissions.mockReturnValue({ loaded: true, permissions: 'regular' })
-  render(<Studio />)
+  renderStudio()
   expect(httpClient).not.toHaveBeenCalled()
 })
 
@@ -76,7 +97,7 @@ it('reports deduplication and only copies individual predictions on explicit sel
     ],
     { originals: 12, duplicates: 6, dedupPending: 3 },
   )
-  render(<Studio />)
+  renderStudio()
   expect(await screen.findByText('全库自动去重')).toBeInTheDocument()
   expect(screen.getByText('原文件')).toHaveTextContent('原文件 12')
   expect(screen.getByText('已合并')).toHaveTextContent('已合并 6')
@@ -97,7 +118,7 @@ it('reports deduplication and only copies individual predictions on explicit sel
 
 it('filters original metadata and blocks duplicate imports', async () => {
   mockLibrary([source, copied])
-  render(<Studio />)
+  renderStudio()
   fireEvent.click(await screen.findByText('缺封面 1'))
   expect(screen.getByText('小雨')).toBeInTheDocument()
   expect(screen.queryByText('晴天')).toBeNull()
@@ -118,7 +139,7 @@ it('filters original metadata and blocks duplicate imports', async () => {
 
 it('queries only on demand and writes only the chosen fields to a copy', async () => {
   mockLibrary([source])
-  render(<Studio />)
+  renderStudio()
   fireEvent.click(await screen.findByText('小雨'))
   expect(httpClient).toHaveBeenCalledTimes(2)
   httpClient
@@ -161,7 +182,7 @@ it('queries only on demand and writes only the chosen fields to a copy', async (
 
 it('only previews by default and requires consent to process a batch', async () => {
   mockLibrary([source])
-  render(<Studio />)
+  renderStudio()
   await waitFor(() =>
     expect(screen.getByText('仅预览').closest('button')).toBeEnabled(),
   )
@@ -209,7 +230,7 @@ it('only previews by default and requires consent to process a batch', async () 
 it('restores and cancels an active job, disables read-only rows and flags partial indexing', async () => {
   const job = { scope: '车载音乐', status: 'running', total: 10, processed: 4 }
   mockLibrary([{ ...source, readonly: true }], { job, indexing: true })
-  render(<Studio />)
+  renderStudio()
   expect(await screen.findByText(/正在建立索引，当前列表/)).toBeInTheDocument()
   expect(screen.getByText('仅播放').closest('[role="button"]')).toHaveAttribute(
     'aria-disabled',
@@ -229,4 +250,67 @@ it('restores and cancels an active job, disables read-only rows and flags partia
     expect.objectContaining({ method: 'POST', body: '{}' }),
   )
   expect(httpClient).toHaveBeenCalledTimes(3)
+})
+
+it('relabels an active batch and its notes without restarting, canceling or reloading the list', async () => {
+  const job = {
+    scope: '未刮削',
+    status: 'running',
+    total: 42,
+    processed: 12,
+    notes: [
+      '未找到匹配版本的歌词 · 小雨 · 已导入 · 本地同一录音、TheAudioDB',
+      '小雨 · 未找到匹配版本的歌词',
+    ],
+  }
+  mockLibrary([source], { job })
+  renderStudio()
+  await screen.findByText('取消任务')
+  fireEvent.click(screen.getByRole('button', { name: 'English' }))
+  expect(await screen.findByText('Cancel batch')).toBeEnabled()
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'Untagged · Batch · Running · 12 / 42 tracks',
+  )
+  expect(
+    screen.getByText(
+      '未找到匹配版本的歌词 · 小雨 · Imported · Local copy of this recording, TheAudioDB',
+    ),
+  ).toBeInTheDocument()
+  expect(
+    screen.getByText('小雨 · No lyrics found for this version'),
+  ).toBeInTheDocument()
+  expect(screen.getByText('No cover 1')).toBeInTheDocument()
+  expect(httpClient).toHaveBeenCalledTimes(2)
+  fireEvent.click(screen.getByRole('button', { name: '简体中文' }))
+  await screen.findByText('取消任务')
+  expect(httpClient).toHaveBeenCalledTimes(2)
+})
+
+it('retains the original folder identifier when submitting a preview in English', async () => {
+  mockLibrary([source])
+  renderStudio()
+  await screen.findByText('小雨')
+  fireEvent.click(screen.getByRole('button', { name: 'English' }))
+  await screen.findByText('Preview')
+  expect(screen.getByText('All')).toBeInTheDocument()
+  httpClient.mockResolvedValueOnce({
+    json: {
+      status: 'done',
+      scope: '全部',
+      dryRun: true,
+      total: 1,
+      processed: 1,
+    },
+  })
+  fireEvent.click(screen.getByText('Preview'))
+  expect(
+    await screen.findByText(/All · Preview · Complete/),
+  ).toBeInTheDocument()
+  expect(JSON.parse(httpClient.mock.calls[2][1].body)).toMatchObject({
+    scope: '全部',
+    dryRun: true,
+  })
+  fireEvent.click(screen.getByText('Edit tags'))
+  expect(screen.getByLabelText('Title')).toHaveValue('小雨')
+  expect(screen.getByText('Save to organized library')).toBeInTheDocument()
 })

@@ -10,6 +10,7 @@ import android.os.*;
 import java.util.*;
 import java.util.concurrent.*;
 import static cn.sunrain.music.Library.Item;
+import static cn.sunrain.music.Words.s;
 
 /** One player and one media session, shared between the foreground activity and notification. */
 public final class PlaybackService extends Service {
@@ -22,7 +23,8 @@ public final class PlaybackService extends Service {
     Runnable onChange;
     Item current;
     Bitmap artwork;
-    String error = "";
+    private int errorId;
+    String error() { return errorId==0?"":s(errorId); }
     boolean playing, buffering, repeat, converted;
     private boolean resumeAfterFocus, ready, foreground, wantPlay;
     private int index;
@@ -41,8 +43,8 @@ public final class PlaybackService extends Service {
     };
     @Override public void onCreate() {
         super.onCreate();
-        getSystemService(NotificationManager.class).createNotificationChannel(
-                new NotificationChannel(CHANNEL,"音乐播放",NotificationManager.IMPORTANCE_LOW));
+        Words.load(this);
+        refreshLanguage();
         audio = getSystemService(AudioManager.class);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(attrs).setWillPauseWhenDucked(true)
@@ -72,6 +74,11 @@ public final class PlaybackService extends Service {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(unplugged,filter,Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(unplugged,filter);
     }
+    void refreshLanguage() {
+        getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel(CHANNEL,s(R.string.channel),NotificationManager.IMPORTANCE_LOW));
+        if (current!=null) { metadata(); publish(); }
+    }
     private PendingIntent openApp() {
         return PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP),
@@ -98,21 +105,21 @@ public final class PlaybackService extends Service {
     private Notification notification() {
         return new Notification.Builder(this,CHANNEL)
                 .setSmallIcon(R.drawable.note).setLargeIcon(artwork).setContentIntent(openApp())
-                .setContentTitle(current.title).setContentText(error.isEmpty()? current.artist : error)
+                .setContentTitle(Words.title(current)).setContentText(errorId==0 ? Words.artist(current) : error())
                 .setOnlyAlertOnce(true).setOngoing(playing||buffering).setCategory(Notification.CATEGORY_TRANSPORT)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setColor(Skin.MINT)
-                .addAction(command(R.drawable.prev,"上一首","prev"))
-                .addAction(command(wantPlay ? R.drawable.pause:R.drawable.play,wantPlay?"暂停":"播放","toggle"))
-                .addAction(command(R.drawable.next,"下一首","next"))
-                .addAction(command(R.drawable.stop,"停止","stop"))
+                .addAction(command(R.drawable.prev,s(R.string.previous),"prev"))
+                .addAction(command(wantPlay ? R.drawable.pause:R.drawable.play,wantPlay?s(R.string.pause):s(R.string.play),"toggle"))
+                .addAction(command(R.drawable.next,s(R.string.next),"next"))
+                .addAction(command(R.drawable.stop,s(R.string.stop),"stop"))
                 .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken())
                         .setShowActionsInCompactView(0,1,2)).build();
     }
     private void metadata() {
         MediaMetadata.Builder info = new MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE,current.title)
-                .putString(MediaMetadata.METADATA_KEY_ARTIST,current.artist)
+                .putString(MediaMetadata.METADATA_KEY_TITLE,Words.title(current))
+                .putString(MediaMetadata.METADATA_KEY_ARTIST,Words.artist(current))
                 .putString(MediaMetadata.METADATA_KEY_ALBUM,current.album)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION,duration());
         if (artwork!=null) info.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART,artwork);
@@ -120,14 +127,14 @@ public final class PlaybackService extends Service {
     }
     private void publish() {
         if (current == null) return;
-        int state = !error.isEmpty()?PlaybackState.STATE_ERROR:
+        int state = errorId!=0?PlaybackState.STATE_ERROR:
                 buffering ? PlaybackState.STATE_BUFFERING : playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
         long actions = PlaybackState.ACTION_PLAY|PlaybackState.ACTION_PAUSE|PlaybackState.ACTION_PLAY_PAUSE
                 |PlaybackState.ACTION_STOP|PlaybackState.ACTION_SKIP_TO_NEXT|PlaybackState.ACTION_SKIP_TO_PREVIOUS;
         if (ready && !converted) actions |= PlaybackState.ACTION_SEEK_TO;
         PlaybackState.Builder status = new PlaybackState.Builder().setActions(actions)
                 .setState(state,position(),playing ? 1f : 0f);
-        if (!error.isEmpty()) status.setErrorMessage(error);
+        if (errorId!=0) status.setErrorMessage(error());
         session.setPlaybackState(status.build());
         if (!foreground) {
             startForeground(ID,notification());
@@ -176,7 +183,7 @@ public final class PlaybackService extends Service {
     }
     private void prepare(boolean mp3) {
         releasePlayer();
-        error = "";
+        errorId = 0;
         converted = mp3;
         buffering = true;
         metadata();
@@ -216,7 +223,7 @@ public final class PlaybackService extends Service {
     private void failed() {
         if (!converted && !ready) { prepare(true); return; }
         releasePlayer();
-        error = "播放失败，请检查连接后重试";
+        errorId = R.string.failed_playback;
         pause();
     }
     void toggle() { if (wantPlay) pause(); else resume(); }
@@ -227,10 +234,10 @@ public final class PlaybackService extends Service {
         if (player == null) { select(); return; }
         if (!ready || playing) { publish(); return; }
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            error = "暂时无法获取音频焦点";
+            errorId = R.string.focus_loss;
             wantPlay = false;
         } else {
-            try { player.start(); playing = true; error = ""; }
+            try { player.start(); playing = true; errorId = 0; }
             catch (IllegalStateException e) { failed(); return; }
         }
         publish();

@@ -129,10 +129,12 @@ async def index(req):
 
 async def handler(req):
     if req.path in ('/android','/android/Sunrain-Music.apk') and req.method in ('GET','HEAD'):
-        apk=Path('/store/Sunrain-Music-0.2.0.apk')
+        apk=Path('/store/Sunrain-Music-0.2.1.apk')
+        if not apk.exists():
+            apk=Path('/store/Sunrain-Music-0.2.0.apk')
         if apk.is_symlink() or not apk.is_file():raise web.HTTPNotFound()
         return web.FileResponse(apk,headers={'Content-Type':'application/vnd.android.package-archive',
-            'Content-Disposition':'attachment; filename="Sunrain-Music-0.2.0.apk"','Cache-Control':'no-cache'})
+            'Content-Disposition':f'attachment; filename="{apk.name}"','Cache-Control':'no-cache'})
     if req.path in ('/','/app','/app/index.html'):
         raise web.HTTPFound('/app/')
     if req.path=='/app/':

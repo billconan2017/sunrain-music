@@ -1,3 +1,4 @@
+import useStudioText from './useStudioText'
 import { useEffect, useState } from 'react'
 import {
   Button,
@@ -19,23 +20,10 @@ import { Alert } from '@material-ui/lab'
 import LibraryMusicOutlined from '@material-ui/icons/LibraryMusicOutlined'
 import VisibilityOutlined from '@material-ui/icons/VisibilityOutlined'
 import { formatBytes, formatNumber } from '../utils/formatters'
-import { cancelBatch, loadBatch, privacy, startBatch } from './tracks'
+import { cancelBatch, loadBatch, startBatch } from './tracks'
 
 const scopes = ['全部', '已刮削', '未刮削', '车载音乐']
-const switches = {
-  onlyMissing: '仅处理缺项',
-  tags: '补文字标签',
-  cover: '自动补封面',
-  lyrics: '自动补歌词',
-}
-const statusLabels = {
-  indexing: '正在建立索引',
-  running: '进行中',
-  cancelling: '正在取消',
-  cancelled: '已取消',
-  done: '已完成',
-  failed: '失败',
-}
+const switches = ['onlyMissing', 'tags', 'cover', 'lyrics']
 const active = (job) =>
   ['indexing', 'running', 'cancelling'].includes(job?.status)
 
@@ -72,16 +60,18 @@ const useStyles = makeStyles(
     },
     choices: {
       display: 'grid',
-      gridTemplateColumns: 'repeat(4, max-content)',
+      gridTemplateColumns: 'repeat(4, minmax(0, max-content))',
       columnGap: theme.spacing(2),
       rowGap: theme.spacing(1.25),
-      '& label': { margin: 0 },
+      minWidth: 0,
+      '& label': { margin: 0, minWidth: 0 },
       '& .MuiFormControlLabel-label': theme.typography.body2,
-      [theme.breakpoints.down('sm')]: {
+      [theme.breakpoints.down('md')]: {
         gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
         columnGap: theme.spacing(0.5),
         flexGrow: 1,
       },
+      '@media(max-width:380px)': { gridTemplateColumns: '1fr' },
     },
     actions: {
       display: 'flex',
@@ -122,28 +112,29 @@ const useStyles = makeStyles(
 
 function Report({ job, pending, onCancel }) {
   const styles = useStyles()
+  const { t, message, note } = useStudioText()
   if (!job || job.status === 'idle') return null
   const busy = active(job)
   const known = job.total > 0 && job.status !== 'indexing'
   const metrics = {
-    符合条件: job.eligible,
+    eligible: job.eligible,
     ...(!job.dryRun && {
-      已导入: job.imported,
-      标签: job.tags,
-      封面: job.covers,
-      歌词: job.lyrics,
+      imported: job.imported,
+      tagCount: job.tags,
+      coverCount: job.covers,
+      lyricCount: job.lyrics,
     }),
-    跳过: job.skipped,
-    出错: job.errors,
+    skipped: job.skipped,
+    errors: job.errors,
   }
   return (
     <div className={styles.report}>
       <div className={styles.row}>
         <Typography variant="subtitle2" role="status">
-          {job.scope} · {job.dryRun ? '预览' : '整理'}
-          {statusLabels[job.status]}
+          {t(job.scope)} · {t(job.dryRun ? 'preview' : 'organize')} ·{' '}
+          {t(job.status)}
           {known &&
-            ` · ${formatNumber(job.processed)} / ${formatNumber(job.total)} 首`}
+            ` · ${formatNumber(job.processed)} / ${t('trackCount', { smart_count: job.total })}`}
         </Typography>
         {busy && (
           <Button
@@ -152,13 +143,13 @@ function Report({ job, pending, onCancel }) {
             disabled={pending || job.status === 'cancelling'}
             onClick={onCancel}
           >
-            取消任务
+            {t('cancelBatch')}
           </Button>
         )}
       </div>
       {busy && (
         <LinearProgress
-          aria-label="批量整理进度"
+          aria-label={t('progress')}
           variant={known ? 'determinate' : 'indeterminate'}
           value={
             known
@@ -175,11 +166,11 @@ function Report({ job, pending, onCancel }) {
       <Typography variant="body2" component="div" className={styles.stats}>
         {Object.entries(metrics).map(([label, count]) => (
           <span key={label}>
-            {label} <strong>{formatNumber(count)}</strong>
+            {t(label)} <strong>{formatNumber(count)}</strong>
           </span>
         ))}
         <span>
-          {job.dryRun ? '预计源文件大小' : '已处理源文件'}{' '}
+          {t(job.dryRun ? 'sourceEstimate' : 'processedSize')}{' '}
           {formatBytes(job.bytes || 0, 1)}
         </span>
       </Typography>
@@ -188,15 +179,15 @@ function Report({ job, pending, onCancel }) {
           variant="body2"
           color={job.status === 'failed' ? 'error' : 'textSecondary'}
         >
-          {job.message}
+          {message(job.message)}
         </Typography>
       )}
       {!!job.notes?.length && (
         <Typography component="details" variant="body2">
-          <summary>查看任务记录与跳过原因</summary>
+          <summary>{t('notes')}</summary>
           <ul>
-            {job.notes.map((note, i) => (
-              <li key={i}>{note}</li>
+            {job.notes.map((entry, i) => (
+              <li key={i}>{note(entry)}</li>
             ))}
           </ul>
         </Typography>
@@ -207,6 +198,7 @@ function Report({ job, pending, onCancel }) {
 
 export default function BatchPanel({ onImported }) {
   const styles = useStyles()
+  const { t, message } = useStudioText()
   const [options, setOptions] = useState({
     scope: '全部',
     onlyMissing: true,
@@ -271,10 +263,10 @@ export default function BatchPanel({ onImported }) {
       <div className={styles.row}>
         <Typography component="h2" variant="h6" className={styles.title}>
           <LibraryMusicOutlined color="primary" />
-          全库批量整理
+          {t('batch')}
         </Typography>
         <Typography variant="caption" color="textSecondary">
-          按所选目录处理，不受下方搜索和筛选影响
+          {t('batchInfo')}
         </Typography>
       </div>
       {!busy && (
@@ -285,7 +277,7 @@ export default function BatchPanel({ onImported }) {
               id="batch-scope"
               variant="outlined"
               size="small"
-              label="整理范围"
+              label={t('scope')}
               className={styles.scope}
               disabled={locked}
               value={options.scope}
@@ -295,15 +287,15 @@ export default function BatchPanel({ onImported }) {
             >
               {scopes.map((scope) => (
                 <MenuItem key={scope} value={scope}>
-                  {scope}
+                  {t(scope)}
                 </MenuItem>
               ))}
             </TextField>
             <div className={styles.choices}>
-              {Object.entries(switches).map(([key, label]) => (
+              {switches.map((key) => (
                 <FormControlLabel
                   key={key}
-                  label={label}
+                  label={t(key)}
                   disabled={locked}
                   control={
                     <Switch
@@ -324,9 +316,7 @@ export default function BatchPanel({ onImported }) {
               variant="body2"
               color={empty ? 'error' : 'textSecondary'}
             >
-              {empty
-                ? '请至少选择一项要补全的内容。'
-                : '预览只统计符合条件的曲目，不对外查询，也不写入文件。'}
+              {empty ? t('chooseOption') : t('previewInfo')}
             </Typography>
             <div className={styles.actions}>
               <Button
@@ -337,7 +327,7 @@ export default function BatchPanel({ onImported }) {
                 startIcon={<VisibilityOutlined />}
                 onClick={() => start(true)}
               >
-                仅预览
+                {t('previewButton')}
               </Button>
               <Button
                 variant="outlined"
@@ -348,16 +338,16 @@ export default function BatchPanel({ onImported }) {
                   setConfirming(true)
                 }}
               >
-                批量执行…
+                {t('runButton')}
               </Button>
             </div>
           </div>
           <Typography component="p" variant="caption" color="textSecondary">
-            {privacy}已导入和仅播放的曲目会跳过。
+            {t('privacy')} {t('exclusions')}
           </Typography>
         </>
       )}
-      {pending && <LinearProgress aria-label="正在同步任务" />}
+      {pending && <LinearProgress aria-label={t('syncing')} />}
       {error && (
         <Alert
           severity="error"
@@ -367,11 +357,11 @@ export default function BatchPanel({ onImported }) {
               size="small"
               onClick={() => submit(loadBatch)}
             >
-              刷新状态
+              {t('retry')}
             </Button>
           }
         >
-          {error}
+          {message(error)}
         </Alert>
       )}
       <Report
@@ -387,26 +377,24 @@ export default function BatchPanel({ onImported }) {
         maxWidth="xs"
       >
         <DialogTitle id="batch-confirm">
-          确认批量整理「{options.scope}」？
+          {t('confirmScope', { scope: t(options.scope) })}
         </DialogTitle>
         <DialogContent dividers>
           <Typography gutterBottom>
-            {Object.entries(switches)
-              .filter(([key]) => options[key])
-              .map(([, label]) => label)
+            {switches
+              .filter((key) => options[key])
+              .map((key) => t(key))
               .join(' · ')}
           </Typography>
           <Typography variant="body2" paragraph>
-            {options.onlyMissing
-              ? '只处理缺项的曲目。'
-              : '已关闭「仅处理缺项」，资料齐全的曲目也会纳入范围。'}
-            单曲列表的搜索和筛选不会缩小整理范围。{privacy}
+            {options.onlyMissing ? t('missingOnlyInfo') : t('allInfo')}{' '}
+            {t('noFilters')} {t('privacy')}
           </Typography>
           <Typography variant="body2" paragraph>
-            新副本将占用整理库空间，不会覆盖原文件。取消任务会保留已经导入的副本。
+            {t('copiesInfo')}
           </Typography>
           <FormControlLabel
-            label="同意在线查询并保存副本"
+            label={t('consent')}
             control={
               <Checkbox
                 color="primary"
@@ -417,14 +405,14 @@ export default function BatchPanel({ onImported }) {
           />
         </DialogContent>
         <DialogActions className={styles.dialogActions}>
-          <Button onClick={() => setConfirming(false)}>返回</Button>
+          <Button onClick={() => setConfirming(false)}>{t('back')}</Button>
           <Button
             variant="contained"
             color="primary"
             disabled={!accepted || locked}
             onClick={() => start(false)}
           >
-            确认执行
+            {t('confirm')}
           </Button>
         </DialogActions>
       </Dialog>

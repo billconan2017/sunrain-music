@@ -13,18 +13,16 @@ import {
   createMuiTheme,
   useLogin,
   useNotify,
-  useRefresh,
   useSetLocale,
   useTranslate,
-  useVersion,
 } from 'react-admin'
 
 import Notification from './Notification'
 import useCurrentTheme from '../themes/useCurrentTheme'
 import config from '../config'
 import { clearQueue } from '../actions'
-import { retrieveTranslation } from '../i18n'
-import { APP_NAME, INSIGHTS_DOC_URL } from '../consts.js'
+import LanguageToggle from './LanguageToggle'
+import { INSIGHTS_DOC_URL } from '../consts.js'
 
 const useStyles = makeStyles((theme) => ({
   main: {
@@ -118,11 +116,17 @@ const useStyles = makeStyles((theme) => ({
 }))
 
 function Brand() {
+  const translate = useTranslate()
+  const name = translate('sunrain.appName')
+  useEffect(() => {
+    document.title = name
+  }, [name])
   const classes = useStyles()
   return (
     <div className={classes.avatar}>
+      <LanguageToggle login />
       <img src="./sunrise.svg" className={classes.icon} alt="" />
-      <h1 className={classes.systemName}>{APP_NAME}</h1>
+      <h1 className={classes.systemName}>{name}</h1>
     </div>
   )
 }
@@ -293,7 +297,10 @@ const FormSignUp = ({ loading, handleSubmit, validate }) => {
             <Card className={classes.card}>
               <Brand />
               <div className={classes.welcome}>
-                {translate('ra.auth.welcome1').replace('Navidrome', APP_NAME)}
+                {translate('ra.auth.welcome1').replace(
+                  'Navidrome',
+                  translate('sunrain.appName'),
+                )}
               </div>
               <div className={classes.welcome}>
                 {translate('ra.auth.welcome2')}
@@ -440,29 +447,19 @@ Login.propTypes = {
 const LoginWithTheme = (props) => {
   const theme = useCurrentTheme()
   const setLocale = useSetLocale()
-  const refresh = useRefresh()
-  const version = useVersion()
 
   useEffect(() => {
-    if (config.defaultLanguage !== '' && !localStorage.getItem('locale')) {
-      retrieveTranslation(config.defaultLanguage)
-        .then(() => {
-          setLocale(config.defaultLanguage).then(() => {
-            localStorage.setItem('locale', config.defaultLanguage)
-          })
-          refresh(true)
-        })
-        .catch((e) => {
-          throw new Error(
-            'Cannot load language "' + config.defaultLanguage + '": ' + e,
-          )
-        })
+    if (
+      !['en', 'zh-Hans'].includes(config.defaultLanguage) &&
+      !localStorage.getItem('locale')
+    ) {
+      setLocale(config.defaultLanguage)
     }
-  }, [refresh, setLocale])
+  }, [setLocale])
 
   return (
     <ThemeProvider theme={createMuiTheme(theme)}>
-      <Login key={version} {...props} />
+      <Login {...props} />
     </ThemeProvider>
   )
 }

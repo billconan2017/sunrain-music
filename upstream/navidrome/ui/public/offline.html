@@ -18,5 +18,14 @@
       <p>暂时连不上音乐库，请检查网络和服务器状态。</p>
       <a href="./">重新连接</a>
     </main>
+    <script>
+      if ((localStorage.getItem('locale') || 'zh-Hans') === 'en') {
+        document.documentElement.lang='en'
+        document.title='Sunrain Music'
+        document.querySelector('h1').textContent=document.title
+        document.querySelector('p').textContent='Unable to reach the music library. Check your network and server.'
+        document.querySelector('a').textContent='Reconnect'
+      }
+    </script>
   </body>
 </html>

@@ -155,8 +155,7 @@ const Admin = (props) => {
 }
 
 const AppWithHotkeys = () => {
-  const language = localStorage.getItem('locale') || config.defaultLanguage
-  document.documentElement.lang = language
+  document.documentElement.lang = i18nProvider.getLocale()
   if (config.enableSharing && shareInfo) {
     return <SharePlayer />
   }
