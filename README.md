@@ -21,12 +21,18 @@ Self-hosted music player and library manager. Choose English on the login screen
 - 将 MP3、FLAC 的新标签、封面与歌词写入独立副本，复读验证后才发布。未改动的歌曲和合并的副本使用文件链接展示。软件不会删除输入目录的原件。播放端只显示优选录音。WAV、APE 和部分异常文件只读。
 - 网页端含批量整理、取消、进度与检索。安卓客户端支持搜索、专辑、播放列表、后台播放和媒体通知，构建说明见 [Android](android/BUILD.md)。
 
+## 可选的标签校正副本
+
+如果原文件的标签已经损坏，可在管理员掌控的 `studio/imports/.tag-view/` 目录准备经过核对的 MP3 或 FLAC 副本。文件名为对应源版本的索引 ID 加小写扩展名。仅修改标签，音频必须相同。这个目录仅由管理员维护，服务校验路径、标识和时长，不能证明两份音频完全一致。
+
+服务在刷新曲库时优先展示与当前版本对应的校正副本。以后刮削仍可正常运行，补全结果会保留已校正的标签。已有整理结果优先于旧原曲的校正文件。如要修正整理结果，需用当前整理文件的状态和原曲显示路径计算版本标识。移走校正副本后刷新曲库即可回退。默认不生成额外文件。
+
 ## Docker 部署
 
 适用 Linux x86-64。需要 Docker Compose v2。音乐管理服务和 Navidrome 后端通过项目私有网络连接。只向宿主机发布网页端口。拉取命令如下。
 
 ```sh
-docker pull ghcr.io/billconan2017/sunrain-music:0.3.3
+docker pull ghcr.io/billconan2017/sunrain-music:0.3.4
 ```
 
 私有包需先用有读取权限的 GitHub 账号在本机登录 ghcr.io。请勿把凭据写入配置、Git 或命令历史。也可以在仓库根目录使用 `docker compose build music` 从源码构建。

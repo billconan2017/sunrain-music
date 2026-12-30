@@ -11,6 +11,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+from mutagen import MutagenError
 import tagcore
 
 
@@ -38,6 +39,10 @@ class Library:
         self.roots = {k:p.resolve(strict=True) for k,p in roots.items()}
         self.out = out.resolve(strict=True)
         self.imports = self.out / 'imports'
+        # An optional, externally prepared view. Never create it or register
+        # its files as imports. The original index and fingerprints stay raw.
+        self.tag_view = self.imports / '.tag-view'
+        self._tag_cache = {}
         self.tmp = self.out / 'tmp'
         for directory in (self.imports,self.tmp):
             directory.mkdir(mode=0o750, exist_ok=True)
@@ -86,10 +91,83 @@ class Library:
             os.replace(link,path)
         self.db.execute('INSERT OR REPLACE INTO links VALUES(?,?)',(str(rel),str(src)))
 
-    def _show(self,key):
+    def _overlay_names(self):
+        """One directory pass per bulk operation, no stat per unrelated song."""
+        try:
+            if not stat.S_ISDIR(self.tag_view.lstat().st_mode) or self.tag_view.resolve(strict=True) != self.tag_view:
+                return set()
+            with os.scandir(self.tag_view) as files:
+                names = {f.name for f in files if f.is_file(follow_symlinks=False)}
+        except (OSError, RuntimeError):
+            return set()
+        for name in self._tag_cache.keys() - names:
+            del self._tag_cache[name]
+        return names
+
+    def _source(self, key):
+        info, src, root = self.items[key]
+        if not plain(src, root) or key != self.identity(info['path'], src.stat()):
+            raise ValueError('文件已变化，请稍后刷新')
+        return info, src
+
+    @staticmethod
+    def _version(path):
+        st = path.lstat()
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+    def _overlay(self, key, imported, names=None):
+        """Bind a correction to the exact file it was derived from, never to an older edition."""
+        if names is not None and not names:
+            return None
+        item, source, _ = self.items[key]
+        ext = (imported or source).suffix.lower()
+        if ext not in ('.mp3', '.flac'):
+            return None
+        try:
+            base_id = key if imported is None else self.identity(item['path'], imported.stat())
+            name = base_id + ext
+            if names is not None and name not in names:
+                return None
+            path = self.tag_view / name
+            if not stat.S_ISREG(path.lstat().st_mode) or not plain(path, self.imports):
+                return None
+            self._source(key)
+            if imported is not None and not plain(imported, self.imports):
+                return None
+            version = self._version(path)
+            cached = self._tag_cache.get(name)
+            if not cached or cached[0] != version:
+                tags = tagcore.read_tags(path)
+                if abs(tags['duration'] - item['duration']) > 1 or self._version(path) != version:
+                    return None
+                cached = self._tag_cache[name] = (version, tags)
+            return path, cached[1]
+        except (OSError, ValueError, RuntimeError, MutagenError):
+            # A partial, stale or unreadable correction must not hide the original.
+            return None
+
+    @staticmethod
+    def _curated(item, tags):
+        out = dict(item)
+        for field in ('title', 'artist', 'album', 'albumArtist', 'year', 'track'):
+            if tags.get(field):
+                out[field] = tags[field]
+                out.pop('predicted' + field[0].upper() + field[1:], None)
+        for field in ('cover', 'lyrics'):
+            out[field] = bool(item.get(field) or tags.get(field))
+        return out
+
+    def _imported(self, key):
+        op = self.db.execute('SELECT dest FROM copies WHERE id=?', (key,)).fetchone()
+        if op and (self.imports / op[0]).is_file():
+            return self.imports / op[0]
+        return None
+
+    def _show(self,key,names=None):
         item,src,_=self.items[key]
-        op=self.db.execute('select dest from copies where id=?',(key,)).fetchone()
-        if op and (self.imports/op[0]).is_file():src=self.imports/op[0]
+        imported = self._imported(key)
+        overlay = self._overlay(key, imported, names)
+        src = overlay[0] if overlay else imported or src
         label,suffix=item['path'].split('/',1)
         rel=Path('原曲库' if label=='已刮削' else label)/suffix
         if item.get('extension')=='.wma':rel=rel.with_suffix('.wma')
@@ -129,7 +207,8 @@ class Library:
             self.dedup_pending=len(pending)
             self.db.execute('DELETE FROM merge')
             self.db.executemany('INSERT INTO merge VALUES (?,?)',hidden.items())
-            active={self._show(k) for k in visible}
+            names = self._overlay_names()
+            active={self._show(k,names) for k in visible}
             for item,src,root in visible.values():
                 for side in item.get('_adjacent',[]):
                     label,suffix=item['path'].split('/',1)
@@ -172,8 +251,9 @@ class Library:
 
     def listing(self):
         with self.lock:
-            done={i for i,dest in self.db.execute('SELECT id,dest FROM copies') if (self.imports/dest).is_file()}
+            done={i:self.imports/dest for i,dest in self.db.execute('SELECT id,dest FROM copies') if (self.imports/dest).is_file()}
             overrides=dict(self.db.execute('SELECT id,payload FROM saved_metadata'))
+            names = self._overlay_names()
             rows=[]
             for k,(item,_,_) in self.items.items():
                 row=hints({key:v for key,v in item.items() if not key.startswith('_')})
@@ -182,6 +262,9 @@ class Library:
                     row.update(json.loads(overrides[k]))
                     for field in ('title','artist','album','albumArtist'):
                         row[field]=repair(row.get(field,''),field,row['path'],row.get('artist',''))
+                overlay = self._overlay(k, done.get(k), names)
+                if overlay:
+                    row = hints(self._curated(row, overlay[1]))
                 rows.append(row)
             return dict(tracks=rows,errors=self.errors,indexing=self.indexing,
                         duplicates=self.duplicates,originals=self.originals,dedupPending=self.dedup_pending)
@@ -238,11 +321,10 @@ class Library:
 
     def lookup(self,key):
         with self.lock:
-            if key not in self.items:
-                raise KeyError(key)
-            info,src,root = self.items[key]
-            if not plain(src,root) or key != self.identity(info['path'],src.stat()):
-                raise ValueError('文件已变化，请稍后刷新')
+            info,src = self._source(key)
+            overlay = self._overlay(key, self._imported(key))
+            if overlay:
+                return self._curated(info, overlay[1]), overlay[0]
             return info,src
 
     def copy(self,key,fields,art=None,lyrics=None):
@@ -254,10 +336,12 @@ class Library:
                 raise FileExistsError
             if shutil.disk_usage(self.tmp).free < src.stat().st_size + 128*1024**2:
                 raise ValueError('整理目录空间不足')
+            before = self._version(src)
             with tempfile.TemporaryDirectory(dir=self.tmp) as sandbox:
                 tmp = Path(sandbox)/('staged'+src.suffix.lower())
                 shutil.copyfile(src,tmp)
-                self.lookup(key)
+                if self.lookup(key)[1] != src or self._version(src) != before:
+                    raise ValueError('文件已变化，请稍后刷新')
                 original = tagcore.read_tags(tmp)
                 tagcore.write_tags(tmp,fields)
                 write_extras(tmp,art,lyrics)
@@ -272,7 +356,7 @@ class Library:
                         raise ValueError('写入后的标签校验失败：'+field)
                 artist = segment(new['artist'],'未知歌手')
                 album = segment(new['album'],'未分类专辑')
-                title = segment(new['title'],segment(src.stem,'未命名'))
+                title = segment(new['title'],segment(self.items[key][1].stem,'未命名'))
                 parent = self.imports
                 for name in (segment(new['albumArtist'],artist),album):
                     parent /= name

@@ -121,6 +121,123 @@ class Curation(unittest.TestCase):
         self.assertEqual((again['imported'], again['skipped']), (0, 1))
         self.provider.assert_called_once()
 
+    def overlay(self, key, base, **fields):
+        root = self.lib.imports / '.tag-view'
+        root.mkdir(exist_ok=True)
+        version = self.lib.identity(self.lib.items[key][0]['path'], base.stat())
+        path = root / (version + base.suffix.lower())
+        path.write_bytes(base.read_bytes())
+        tagcore.write_tags(path, fields)
+        return path
+
+    def test_source_overlay_preserves_identity_credits_and_explicit_edits(self):
+        original = self.song('旧标题', 48)
+        raw = original.read_bytes()
+        self.lib.refresh()
+        key = self.lib.listing()['tracks'][0]['id']
+        fixed = self.overlay(key, original, title='校正标题', artist='校正歌手')
+        localtags.write_extras(fixed, artwork(), 'mock-text')
+        before = fixed.read_bytes()
+        self.lib.refresh()
+        link = self.lib.view / '未刮削' / original.name
+        self.assertEqual(link.resolve(strict=True), fixed)
+        row = self.lib.listing()['tracks'][0]
+        self.assertEqual((row['id'], row['title'], row['artist'], row['imported']),
+                         (key, '校正标题', '校正歌手', False))
+        self.assertEqual(self.lib.items[key][0]['title'], '旧标题')
+        self.assertFalse(self.lib.db.execute('SELECT id FROM copies').fetchall())
+        self.assertEqual(self.lib.lookup(key)[0]['title'], '校正标题')
+        self.lib.resolve(key, {}, False, False, True)
+        self.assertEqual(self.provider.call_args.args[0]['title'], '校正标题')
+        dest = self.lib.imports / self.lib.copy(key, dict(title='人工标题', year='2024'))
+        saved = tagcore.read_tags(dest)
+        self.assertEqual((saved['title'], saved['artist'], saved['year']), ('人工标题', '校正歌手', '2024'))
+        self.assertTrue(saved['cover'] and saved['lyrics'])
+        self.assertEqual(link.resolve(strict=True), dest)
+        self.assertEqual(original.read_bytes(), raw)
+        self.assertEqual(fixed.read_bytes(), before)
+        self.assertEqual(self.lib.db.execute('SELECT count(*) FROM copies').fetchone()[0], 1)
+
+    def test_imported_overlay_is_bound_to_import_not_original(self):
+        original = self.song('原始标题', 51)
+        self.lib.refresh()
+        key = self.lib.listing()['tracks'][0]['id']
+        dest = self.lib.imports / self.lib.copy(key, dict(title='已整理标题', album='人工专辑'))
+        self.overlay(key, original, title='过期的原曲修复')
+        link = self.lib.view / '未刮削' / original.name
+        self.lib.refresh()
+        self.assertEqual(link.resolve(strict=True), dest)
+        self.assertEqual(self.lib.listing()['tracks'][0]['title'], '已整理标题')
+        fixed = self.overlay(key, dest, title='副本修复标题')
+        self.lib.refresh()
+        self.assertEqual(link.resolve(strict=True), fixed)
+        row = self.lib.listing()['tracks'][0]
+        self.assertTrue(row['imported'])
+        self.assertEqual((row['title'], row['album']), ('副本修复标题', '人工专辑'))
+        self.assertEqual(self.lib.lookup(key)[0]['title'], '副本修复标题')
+        self.lib.resolve(key, {}, False, False, True)
+        self.assertEqual(self.provider.call_args.args[0]['title'], '副本修复标题')
+        with self.assertRaises(FileExistsError):
+            self.lib.copy(key, dict(year='2024'))
+        # A new inode invalidates the import's previous correction.
+        replacement = self.lib.tmp / 'replacement.flac'
+        replacement.write_bytes(dest.read_bytes())
+        replacement.replace(dest)
+        self.lib.refresh()
+        self.assertEqual(link.resolve(strict=True), dest)
+        self.assertEqual(self.lib.listing()['tracks'][0]['title'], '已整理标题')
+
+    def test_overlay_cache_tracks_atomic_replacement_and_rejects_symlinks(self):
+        original = self.song('原始标题', 47)
+        self.lib.refresh()
+        key = self.lib.listing()['tracks'][0]['id']
+        fixed = self.overlay(key, original, title='修复一')
+        replacement = self.lib.tmp / 'replacement.flac'
+        replacement.write_bytes(original.read_bytes())
+        tagcore.write_tags(replacement, dict(title='修复二'))
+        with patch.object(tagcore, 'read_tags', wraps=tagcore.read_tags) as read:
+            self.assertEqual(self.lib.listing()['tracks'][0]['title'], '修复一')
+            self.assertEqual(self.lib.lookup(key)[0]['title'], '修复一')
+            self.assertEqual(read.call_count, 1)
+            replacement.replace(fixed)
+            self.assertEqual(self.lib.lookup(key)[0]['title'], '修复二')
+            self.assertEqual(read.call_count, 2)
+        fixed.replace(replacement)
+        fixed.symlink_to(replacement)
+        self.lib.refresh()
+        self.assertEqual(self.lib.lookup(key)[1], original)
+        self.assertEqual(self.lib.listing()['tracks'][0]['title'], '原始标题')
+        self.assertEqual((self.lib.view / '未刮削' / original.name).resolve(strict=True), original)
+
+    def test_overlay_never_bypasses_source_identity_check(self):
+        source = self.song('旧文件', 50)
+        self.lib.refresh()
+        key = self.lib.listing()['tracks'][0]['id']
+        self.overlay(key, source, title='过期修复')
+        source.write_bytes(source.read_bytes() + bytes(1))
+        with self.assertRaises(ValueError):
+            self.lib.copy(key, {})
+        self.assertFalse(self.lib.db.execute('SELECT id FROM copies').fetchall())
+        self.assertNotEqual(self.lib.listing()['tracks'][0]['title'], '过期修复')
+
+    def test_mp3_overlay_only_changes_its_own_display_link(self):
+        source = self.inbox / '样本.mp3'
+        # Synthetic MPEG frame headers and zero-filled payloads.
+        source.write_bytes((bytes.fromhex('ff fb 90 64') + bytes(413)) * 1000)
+        tagcore.write_tags(source, dict(title='旧标题', artist='示例歌手'))
+        untouched = self.song('无需修正', 90)
+        self.lib.refresh()
+        self.assertFalse(self.lib.tag_view.exists())
+        key = next(k for k, (_, path, _) in self.lib.items.items() if path == source)
+        fixed = self.overlay(key, source, title='更正标题')
+        self.lib.refresh()
+        folder = self.lib.view / '未刮削'
+        self.assertEqual((folder / source.name).resolve(strict=True), fixed)
+        self.assertEqual((folder / untouched.name).resolve(strict=True), untouched)
+        self.assertEqual(self.lib.lookup(key)[0]['title'], '更正标题')
+        self.assertEqual(tagcore.read_tags(source)['title'], '旧标题')
+        self.assertEqual(list(self.lib.tag_view.iterdir()), [fixed])
+
     def test_missing_data_and_unmatched_songs_do_not_create_empty_copies(self):
         self.song('没有匹配', 38)
         self.lib.refresh()
