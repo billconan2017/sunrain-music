@@ -1,4 +1,4 @@
-# Sunrain 音乐 v0.4.4
+# Sunrain 音乐 v0.4.5
 
 自托管音乐库，网页与 Android 共用播放账号。首页按歌名列出歌曲，支持按音乐类型筛选。点歌即播放并打开歌词页。管理员可在[曲目审核工作台](LIBRARY_REVIEW.md)批量识别待审曲目。系统先检查标签，再对通过审核的录音去重、发布。默认只读接入原曲库，标签修改保存到独立副本。管理员也可启用原文件写回。
 
@@ -26,6 +26,12 @@ Self-hosted music player and library manager. Choose English on the login screen
 | 账号审核 | `/app/accounts.html` | 批准或拒绝申请，进入用户管理 |
 
 首次扫描时，曲名和歌手有效、关键署名无乱码的曲目可自动通过。已记录的文件发生外部版本变化后需重新审核。「刮削整理」只处理已发布曲目。启用原文件写回后，可在「曲目审核」单独启动「批量识别待审」。任务跳过乱码、手工补录和已保存的补录草稿。详见[审核规则与操作](LIBRARY_REVIEW.md)。
+
+### 自动补歌词
+
+管理员在「管理 → 刮削整理 → 全库批量整理」中选择「自动补歌词」和「仅处理缺项」。如果只想补歌词，可以关闭标签和封面。预览不会下载或写入歌词。批量任务运行时可以查看本轮设置和已补数量，任务结束后才可更改下一轮设置。
+
+「曲目审核 → 批量识别待审」先核对录音和署名，再仅为本次识别通过的歌曲补齐缺失信息。匹配不确定、已有歌词或管理员标记为错配的版本不会被强行覆盖。也可以把同名的 `.lrc` 文件放在歌曲旁边。原位写入完成后服务会通知播放器刷新展示目录，播放器扫描结束后重新打开歌曲即可查看。只有带时间轴的歌词才会自动滚动。
 
 Sign in at `/app/listen.html`. Filter songs by genre and select a song to open the lyrics view. Timing corrections are stored per song in your browser. Reporting incorrect lyrics hides that revision for your account, or for everyone if you are an administrator. Admin tools open inside the player tab. Automatic review requires original file edits and a separate confirmation.
 
@@ -57,7 +63,7 @@ Listeners can request an account by username at `/app/listen.html#register`. Adm
 适用 Linux x86-64。需要 Docker Compose v2。音乐管理服务和 Navidrome 后端通过项目私有网络连接。只向宿主机发布网页端口。拉取命令如下。
 
 ```sh
-docker pull ghcr.io/billconan2017/sunrain-music:0.4.4
+docker pull ghcr.io/billconan2017/sunrain-music:0.4.5
 ```
 
 私有包需先用有读取权限的 GitHub 账号在本机登录 ghcr.io。请勿把凭据写入配置、Git 或命令历史。也可以在仓库根目录使用 `docker compose build music` 从源码构建。
@@ -75,11 +81,11 @@ sh first-admin.sh
 
 登录 [本机播放器](http://127.0.0.1:4534/)，等待首次扫描和本地指纹比对结束。进入「曲目审核」处理问题曲目，再到「刮削整理」预览缺项，按需选择「批量执行」。副本会额外占用磁盘空间，已导入的项目在后续副本批次中跳过。在线匹配或补全会向第三方发送必要的曲名、歌手、专辑或时长等查询数据，不上传音频。外部服务可能没有匹配结果。
 
-## 已有部署升级到 v0.4.4
+## 已有部署升级到 v0.4.5
 
 1. 等待当前批次结束，备份 `.env`、`compose.yaml`、`playback` 和 `studio`。保留已有账号和审核数据，无需再次建管理员。
-2. 对照 v0.4.4 的 `compose.yaml` 合并配置，保留现有输入目录、用户权限及写回设置。确认 `services.music.volumes` 中有一条 `./playback:/player-index:ro`，用于核对旧链接、分类和歌词。若自定义了播放数据目录，左侧路径应与 `player` 挂到 `/data` 的目录相同。不要将此挂载改成可写。
-3. 在 `.env` 中设置 `SUNRAIN_VERSION=0.4.4`，然后在项目目录执行以下命令。
+2. 对照 v0.4.5 的 `compose.yaml` 合并配置，保留现有输入目录、用户权限及写回设置。确认 `services.music.volumes` 中有一条 `./playback:/player-index:ro`，用于核对旧链接、分类和歌词。若自定义了播放数据目录，左侧路径应与 `player` 挂到 `/data` 的目录相同。不要将此挂载改成可写。
+3. 在 `.env` 中设置 `SUNRAIN_VERSION=0.4.5`，然后在项目目录执行以下命令。
 
 ```sh
 docker compose config -q

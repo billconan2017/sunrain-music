@@ -81,6 +81,28 @@ class InPlace(unittest.TestCase):
         self.assertEqual(saved.getall('APIC')[0].data, art)
         self.assertEqual(saved.getall('USLT')[0].text, 'line 1')
 
+    def test_lyrics_notify_the_display_directory_without_replacing_the_link(self):
+        path, key, _ = self.song()
+        link = self.lib.view / '测试' / path.name
+        inode = link.lstat().st_ino
+        os.utime(link.parent, (100, 100))
+        self.lib.copy(key, {}, None, 'timed-text')
+        self.assertGreater(link.parent.stat().st_mtime, 100)
+        self.assertEqual(link.lstat().st_ino, inode)
+        self.assertEqual(link.resolve(strict=True), path)
+        self.assertEqual(list(link.parent.iterdir()), [link])
+        self.assertEqual(list(self.root.iterdir()), [path])
+        self.assertEqual(ID3(link).getall('USLT')[0].text, 'timed-text')
+
+    def test_notification_does_not_follow_a_replaced_display_directory(self):
+        path, key, _ = self.song()
+        original = self.lib.view / '测试'
+        original.rename(self.lib.view / 'moved')
+        original.symlink_to(self.root, target_is_directory=True)
+        with patch.object(library.tempfile, 'NamedTemporaryFile') as create:
+            self.lib._notify_player(self.lib.items[key][0], path)
+            create.assert_not_called()
+
     def test_flac_repeated_edits_keep_extras_and_adjacent_files(self):
         path, _, payload = self.song('.flac')
         flac = FLAC(path)

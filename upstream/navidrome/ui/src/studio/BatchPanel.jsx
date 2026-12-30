@@ -110,19 +110,61 @@ const useStyles = makeStyles(
   { name: 'SunrainBatch' },
 )
 
+function BatchOptions({ job }) {
+  const styles = useStyles()
+  const { t } = useStudioText()
+  // Pending review always requires all four options. For normal jobs the
+  // editable form defaults and result counts say nothing about the saved flags.
+  const flags = job.pendingAuto
+    ? ['lyrics']
+    : ['lyrics', 'cover', 'tags', 'onlyMissing']
+  return (
+    <Typography variant="body2" component="div" className={styles.stats}>
+      {flags.map((name) => {
+        const enabled = job.pendingAuto ? true : job.options?.[name]
+        if (typeof enabled !== 'boolean' && name !== 'lyrics') return null
+        let label = 'batchUnknown'
+        if (enabled === false) label = 'batchOff'
+        if (enabled === true) {
+          label = job.dryRun ? 'batchSelected' : 'batchOn'
+          if (
+            !job.dryRun &&
+            job.pendingAuto &&
+            job.phase === 'match' &&
+            job.status === 'running'
+          )
+            label = 'batchLyricsWaiting'
+        }
+        return (
+          <span key={name}>
+            {t(name)} · <strong>{t(label)}</strong>
+          </span>
+        )
+      })}
+    </Typography>
+  )
+}
+
 function Report({ job, pending, onCancel, inplace }) {
   const styles = useStyles()
   const { t, message, note } = useStudioText()
   if (!job || job.status === 'idle') return null
   const busy = active(job)
   const known = job.total > 0 && job.status !== 'indexing'
+  const phase =
+    job.pendingAuto &&
+    { match: 'reviewMatch', enrich: 'reviewEnrich' }[job.phase]
   const metrics = {
-    eligible: job.eligible,
+    ...(job.pendingAuto
+      ? { identified: job.recognized }
+      : { eligible: job.eligible }),
     ...(!job.dryRun && {
-      [inplace ? 'updated' : 'imported']: job.imported,
-      tagCount: job.tags,
+      ...(!job.pendingAuto && {
+        [inplace ? 'updated' : 'imported']: job.imported,
+        tagCount: job.tags,
+      }),
       coverCount: job.covers,
-      lyricCount: job.lyrics,
+      lyricsAdded: job.lyrics,
     }),
     skipped: job.skipped,
     errors: job.errors,
@@ -131,7 +173,7 @@ function Report({ job, pending, onCancel, inplace }) {
     <div className={styles.report}>
       <div className={styles.row}>
         <Typography variant="subtitle2" role="status">
-          {t(job.scope)} · {t(job.dryRun ? 'preview' : 'organize')} ·{' '}
+          {t(job.scope)} · {t(job.dryRun ? 'preview' : phase || 'organize')} ·{' '}
           {t(job.status)}
           {known &&
             ` · ${formatNumber(job.processed)} / ${t('trackCount', { smart_count: job.total })}`}
@@ -147,6 +189,12 @@ function Report({ job, pending, onCancel, inplace }) {
           </Button>
         )}
       </div>
+      {busy && <BatchOptions job={job} />}
+      {busy && (job.dryRun || job.pendingAuto) && (
+        <Typography variant="body2" color="textSecondary">
+          {t(job.dryRun ? 'previewInfo' : 'reviewScope')}
+        </Typography>
+      )}
       {busy && (
         <LinearProgress
           aria-label={t('progress')}
@@ -169,23 +217,25 @@ function Report({ job, pending, onCancel, inplace }) {
             {t(label)} <strong>{formatNumber(count)}</strong>
           </span>
         ))}
-        <span>
-          {t(
-            inplace
-              ? 'largestTrack'
-              : job.dryRun
-                ? 'sourceEstimate'
-                : 'processedSize',
-          )}{' '}
-          {formatBytes(job.bytes || 0, 1)}
-        </span>
+        {!job.pendingAuto && (
+          <span>
+            {t(
+              inplace
+                ? 'largestTrack'
+                : job.dryRun
+                  ? 'sourceEstimate'
+                  : 'processedSize',
+            )}{' '}
+            {formatBytes(job.bytes || 0, 1)}
+          </span>
+        )}
       </Typography>
       {inplace && job.bytes > 0 && (
         <Typography variant="body2" color="textSecondary">
           {t('temporarySpace')}
         </Typography>
       )}
-      {job.message && (
+      {job.message && !(phase && job.status === 'running') && (
         <Typography
           variant="body2"
           color={job.status === 'failed' ? 'error' : 'textSecondary'}
@@ -278,9 +328,11 @@ export default function BatchPanel({ onImported, inplace }) {
           <LibraryMusicOutlined color="primary" />
           {t('batch')}
         </Typography>
-        <Typography variant="caption" color="textSecondary">
-          {t('batchInfo')}
-        </Typography>
+        {!(busy && job.pendingAuto) && (
+          <Typography variant="caption" color="textSecondary">
+            {t('batchInfo')}
+          </Typography>
+        )}
       </div>
       {!busy && (
         <>

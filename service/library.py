@@ -105,6 +105,24 @@ class Library:
             os.replace(link,path)
         self.db.execute('INSERT OR REPLACE INTO links VALUES(?,?)',(str(rel),str(src)))
 
+    def _notify_player(self, item, src):
+        """An in-place tag edit changes the target, not the watched view directory."""
+        if item['_review'].status != 'approved':
+            return
+        rel = self._relative(item)
+        link = self.view / rel
+        try:
+            if (not link.parent.is_relative_to(self.view) or link.parent.resolve() != link.parent
+                    or not link.is_symlink() or os.readlink(link) != str(src)):
+                return
+            # Cause a filesystem event in the display tree only. Keep the audio
+            # link stable and let the player's watcher coalesce bursts of edits.
+            with tempfile.NamedTemporaryFile(dir=link.parent, prefix='.sunrain-update-', suffix='.tmp'):
+                pass
+        except (OSError, RuntimeError) as error:
+            # The song is already committed. Don't retry a successful write.
+            print('Player refresh notification failed:', type(error).__name__, flush=True)
+
     def _overlay_names(self):
         """One directory pass per bulk operation, no stat per unrelated song."""
         try:
@@ -597,6 +615,7 @@ class Library:
             if updated['cover'] and album_key(updated):
                 self.artists.setdefault(album_key(updated), src)
             self.db.execute('UPDATE merge SET winner=? WHERE winner=?', (new_key, key))
+            self._notify_player(updated, src)
             return info['path'], new_key
 
     def copy(self,key,fields,art=None,lyrics=None,*,batch_id=None):

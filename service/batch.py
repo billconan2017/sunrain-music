@@ -90,6 +90,7 @@ class Batch:
                 os.replace(tmp,self.restart)
             self.state=empty()
             state=self.update(status='indexing',scope=options['scope'],dryRun=options['dryRun'],inplace=self.lib.inplace,
+                              options={k:options[k] for k in ('onlyMissing','tags','cover','lyrics')},
                               pendingAuto=bool(options.get('pendingAuto')),recognized=0,phase='match' if options.get('pendingAuto') else '')
             self.thread=threading.Thread(target=self.run,args=(options,),daemon=True,name='music-curation')
             self.thread.start()

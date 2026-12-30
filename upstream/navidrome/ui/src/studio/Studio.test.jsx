@@ -240,6 +240,9 @@ it('restores and cancels an active job, disables read-only rows and flags partia
     'aria-valuenow',
     '40',
   )
+  expect(screen.getByText('未记录开关状态').parentElement).toHaveTextContent(
+    '自动补歌词 · 未记录开关状态',
+  )
   httpClient.mockResolvedValueOnce({
     json: { ...job, status: 'cancelled', notes: ['缺少标签'] },
   })
@@ -251,6 +254,62 @@ it('restores and cancels an active job, disables read-only rows and flags partia
   )
   expect(httpClient).toHaveBeenCalledTimes(3)
 })
+
+it.each([
+  ['match', '第一阶段 · 识别待审曲目', '已开启，等待识别完成', 0],
+  ['enrich', '第二阶段 · 补齐资料', '已开启', 4],
+])(
+  'explains the %s stage and reports actual lyrics added',
+  async (phase, heading, state, lyrics) => {
+    mockLibrary([source], {
+      inplace: true,
+      job: {
+        scope: '全部',
+        status: 'running',
+        pendingAuto: true,
+        recognized: 9,
+        phase,
+        lyrics,
+      },
+    })
+    renderStudio()
+    expect(await screen.findByRole('status')).toHaveTextContent(heading)
+    expect(screen.getByText(state).parentElement).toHaveTextContent(
+      '自动补歌词 · ' + state,
+    )
+    expect(screen.getByText(/只为本次识别成功/)).toBeInTheDocument()
+    expect(screen.getByText('已补歌词')).toHaveTextContent('已补歌词 ' + lyrics)
+    expect(screen.getByText('已识别')).toHaveTextContent('已识别 9')
+  },
+)
+
+it.each([false, true])(
+  'shows saved flags instead of defaults for dryRun=%s',
+  async (dryRun) => {
+    mockLibrary([source], {
+      job: {
+        scope: '全部',
+        status: 'running',
+        dryRun,
+        options: {
+          tags: true,
+          cover: false,
+          lyrics: dryRun,
+          onlyMissing: true,
+        },
+      },
+    })
+    renderStudio()
+    const lyrics = await screen.findByText('自动补歌词 ·')
+    expect(lyrics).toHaveTextContent(dryRun ? '已选，仅预览' : '已关闭')
+    expect(screen.getByText('自动补封面 ·')).toHaveTextContent('已关闭')
+    if (dryRun) {
+      expect(screen.getByText(/预览只统计/)).toBeInTheDocument()
+      expect(screen.queryByText('已补歌词')).toBeNull()
+      expect(screen.queryByText('已导入')).toBeNull()
+    }
+  },
+)
 
 it('relabels an active batch and its notes without restarting, canceling or reloading the list', async () => {
   const job = {
@@ -268,6 +327,9 @@ it('relabels an active batch and its notes without restarting, canceling or relo
   await screen.findByText('取消任务')
   fireEvent.click(screen.getByRole('button', { name: 'English' }))
   expect(await screen.findByText('Cancel batch')).toBeEnabled()
+  expect(
+    screen.getByText('Setting not recorded').parentElement,
+  ).toHaveTextContent('Find lyrics · Setting not recorded')
   expect(screen.getByRole('status')).toHaveTextContent(
     'Untagged · Batch · Running · 12 / 42 tracks',
   )

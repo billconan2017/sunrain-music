@@ -80,6 +80,17 @@ class Curation(unittest.TestCase):
         self.assertEqual(state['errors'], 0, state)
         return state
 
+    def test_status_exposes_only_safe_switches_and_keeps_counts_separate(self):
+        self.lib.refresh()
+        self.job.start({**OPTIONS, 'dryRun':True, 'cover':False, 'private':'unused'})
+        self.job.thread.join(3)
+        state = self.job.get()
+        self.assertEqual(state['options'], dict(onlyMissing=True, tags=True, cover=False, lyrics=True))
+        self.assertNotIn('private', state)
+        self.assertNotIn('_inplaceJob', state)
+        self.assertEqual(state['lyrics'], 0)
+        self.assertEqual(Batch(self.lib).get()['options'], state['options'])
+
     def test_preview_filters_scope_and_never_writes_or_queries(self):
         candidate = self.song('待整理', 30)
         self.song('已完整', 40, complete=True)
