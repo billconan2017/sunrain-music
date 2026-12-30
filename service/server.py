@@ -14,6 +14,7 @@ from batch import Batch
 from indexer import ROOTS
 from localtags import hints
 from tagcore import search_tags
+from displaytags import display_prefix
 
 BACKEND = 'http://player:4533'
 BUILD = Path('/app/ui')
@@ -163,9 +164,12 @@ async def handler(req):
         headers={k:v for k,v in upstream.headers.items() if k.lower() not in bypass}
         if req.path.startswith(('/auth/','/api/')):
             headers.update(NO_STORE)
+        prefix=await display_prefix(req,upstream,headers)
         out=web.StreamResponse(status=upstream.status,headers=headers)
         try:
             await out.prepare(req)
+            if prefix:
+                await out.write(prefix)
             async for part in upstream.content.iter_any():
                 await out.write(part)
             await out.write_eof()

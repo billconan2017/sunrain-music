@@ -7,32 +7,28 @@ from mutagen.flac import FLAC,Picture
 from PIL import Image
 from opencc import OpenCC
 from functools import lru_cache
+from musictext import repair
 
 simp=OpenCC('t2s')
-BAD=re.compile(r'www\.|https?:|\.com\b|\.cn\b|\.net\b|[\\]|微信|公众号|加群|免费下载|[Qq]{2}\s*\d+|[\u0000-\u001f]|�')
+BAD=re.compile(r'www\.|https?:|\.com\b|\.cn\b|\.net\b|[\\]|微信|公众号|加群|免费下载|[Qq]{2}\s*\d+|[\u0000-\u001f\u007f-\u009f\ue000-\uf8ff]|�')
 SKIP=re.compile(r'串烧|串燒|车载串|连续混音|全中文慢摇|全英文慢摇|(?:DJ|重低音).{0,7}(?:串|舞曲集)|纯音乐|伴奏|instrumental|\bpiano\s+cover',re.I)
 def valid(s):
     return bool(s and s.strip() and not BAD.search(s) and len(s)<180 and s.casefold() not in
                 ('[unknown album]','[unknown artist]','unknown','unknown album','未分类专辑','未知专辑','未知歌手','未知艺术家','群星','various artists'))
-def text(s):
-    if not s:return ''
-    if re.search('[À-ÿ]{3}',s):
-        for enc in ('gb18030','utf8'):
-            try:
-                value=s.encode('latin1').decode(enc)
-                if re.search('[一-龥]',value):return value
-            except UnicodeError:pass
-    return s.strip()
 @lru_cache(maxsize=24000)
 def norm(s):
     return re.sub(r'[\s._·-]+','',simp.convert(unicodedata.normalize('NFKC',s)).casefold())
 def hints(t):
     out=dict(t)
     for k in ('title','artist','album','albumArtist'):
-        s=text(t.get(k,''))
+        raw=t.get(k,'')
+        s=repair(raw,k,t['path'],t.get('artist','')).strip()
         if not valid(s):s=''
-        if s!=t.get(k,'') and s:out['predicted'+k.capitalize()]=s
-        if not s or s!=t.get(k,''):out[k]=''
+        # A damaged tag replaced from a filename remains a hint until matched.
+        if s and s!=raw and (BAD.search(raw) or repair(raw,k)!=s):
+            out['predicted'+k[0].upper()+k[1:]]=s
+            s=''
+        out[k]=s
     stem=Path(t['path']).stem
     stem=re.sub(r'^(?:mp3[_ ]?)?\d{1,4}[.、_ \-]+','',stem,flags=re.I)
     if not out['artist'] and not out['title'] and stem.count('--')==1:

@@ -14,6 +14,8 @@ Self-hosted music player and library manager. Choose English on the login screen
 
 ## 能做什么
 
+- 识别误读为西文的 UTF-8、GB18030 和 Big5 歌名，结合文件名校对。网页和安卓的常用 JSON 歌曲接口共用显示修复。原始标签不变。修正显示不会重建 Navidrome 的搜索索引，已有库的搜索结果仍取决于播放服务已收录的标签。
+
 - 本地扫库，跨目录识别重复录音，优先无损容器、声道、码率、采样率和标签完整性。用去除 ID3 后的完整内容摘要比对重复 MP3，再比对 Chromaprint 指纹、时长。对同名同歌手、时长略有差异的候选，额外检查整首的四个区间。无法确定的版本独立保留。
 - 识别文件名、简繁体及部分编码问题，结合歌手、歌名和时长复核。主目录、待整理、车载音乐可分别预览，也可全库执行。对于版本冲突、串烧、关键资料不明的条目，程序会跳过网络补全。
 - 将 MP3、FLAC 的新标签、封面与歌词写入独立副本，复读验证后才发布。未改动的歌曲和合并的副本使用文件链接展示。软件不会删除输入目录的原件。播放端只显示优选录音。WAV、APE 和部分异常文件只读。
@@ -24,7 +26,7 @@ Self-hosted music player and library manager. Choose English on the login screen
 适用 Linux x86-64。需要 Docker Compose v2。音乐管理服务和 Navidrome 后端通过项目私有网络连接。只向宿主机发布网页端口。拉取命令如下。
 
 ```sh
-docker pull ghcr.io/billconan2017/sunrain-music:0.3.2
+docker pull ghcr.io/billconan2017/sunrain-music:0.3.3
 ```
 
 私有包需先用有读取权限的 GitHub 账号在本机登录 ghcr.io。请勿把凭据写入配置、Git 或命令历史。也可以在仓库根目录使用 `docker compose build music` 从源码构建。

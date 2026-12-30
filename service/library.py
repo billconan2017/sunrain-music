@@ -29,6 +29,7 @@ from enrichment import enrich
 from exact import compare
 from extended import refine
 from localtags import embedded_lyrics
+from musictext import repair
 
 
 class Library:
@@ -179,6 +180,8 @@ class Library:
                 row['imported']=k in done
                 if row['imported'] and k in overrides:
                     row.update(json.loads(overrides[k]))
+                    for field in ('title','artist','album','albumArtist'):
+                        row[field]=repair(row.get(field,''),field,row['path'],row.get('artist',''))
                 rows.append(row)
             return dict(tracks=rows,errors=self.errors,indexing=self.indexing,
                         duplicates=self.duplicates,originals=self.originals,dedupPending=self.dedup_pending)
@@ -224,6 +227,13 @@ class Library:
         if text:
             result['lyrics']=text
             result['sources']['lyrics']='本地同一录音'
+        if tags and (result['fields'] or result['cover'] or result['lyrics']):
+            for field in ('title','artist','album','albumArtist'):
+                value=original.get(field)
+                raw=item.get(field)
+                if value and raw and value!=raw and not fields.get(field) and ',' not in raw:
+                    if repair(raw,field,item['path'],item.get('artist',''))==value:
+                        result['fields'].setdefault(field,value)
         return result
 
     def lookup(self,key):
