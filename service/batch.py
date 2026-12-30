@@ -66,6 +66,11 @@ class Batch:
         for flag in ('tags','cover','lyrics','onlyMissing','dryRun'):
             if type(options.get(flag)) is not bool:raise ValueError('请明确选择整理选项')
         if not any(options[k] for k in ('tags','cover','lyrics')):raise ValueError('请至少选择一项')
+        if 'pendingAuto' in options and type(options['pendingAuto']) is not bool:
+            raise ValueError('识别选项无效')
+        if options.get('pendingAuto') and (not self.lib.inplace or options.get('inplace') is not True
+                or options['dryRun'] or not all(options[k] for k in ('tags','cover','lyrics','onlyMissing'))):
+            raise ValueError('批量识别只接受已确认的原位补全操作')
         with self.lock:
             if self.busy():raise ValueError('请等待当前任务完成，或先取消')
             if self.lib.indexing or (not options['dryRun'] and self.lib.dedup_pending):
@@ -83,7 +88,8 @@ class Batch:
                 tmp.write_text(json.dumps(options),encoding='utf8')
                 os.replace(tmp,self.restart)
             self.state=empty()
-            state=self.update(status='indexing',scope=options['scope'],dryRun=options['dryRun'],inplace=self.lib.inplace)
+            state=self.update(status='indexing',scope=options['scope'],dryRun=options['dryRun'],inplace=self.lib.inplace,
+                              pendingAuto=bool(options.get('pendingAuto')),recognized=0,phase='match' if options.get('pendingAuto') else '')
             self.thread=threading.Thread(target=self.run,args=(options,),daemon=True,name='music-curation')
             self.thread.start()
             return state
@@ -130,6 +136,9 @@ class Batch:
 
     def run(self,opt):
         try:
+            if opt.get('pendingAuto'):
+                from auto_batch import recognize
+                return recognize(self,opt)
             listing=self.lib.listing(batch_id=opt.get('_inplaceJob')) if self.lib.inplace else self.lib.listing()
             items=[t for t in listing['tracks'] if t.get('published') and
                    (opt['scope']=='全部' or t['path'].startswith(opt['scope']+'/'))]

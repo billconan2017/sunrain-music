@@ -18,6 +18,7 @@ from localtags import hints
 from tagcore import search_tags
 from displaytags import display_prefix
 from playback_guard import guard_request, withdrawn
+from song_browser import genres, report_lyrics, subset, lyric_response
 from admin_review import review_request, validate_fields, GATE
 
 BACKEND = 'http://player:4533'
@@ -180,7 +181,9 @@ async def index(req):
 
 async def handler(req):
     if req.path in ('/android','/android/Sunrain-Music.apk') and req.method in ('GET','HEAD'):
-        apk=Path('/store/Sunrain-Music-0.3.0.apk')
+        apk=Path('/store/Sunrain-Music-0.3.1.apk')
+        if not apk.exists():
+            apk=Path('/store/Sunrain-Music-0.3.0.apk')
         if not apk.exists():
             apk=Path('/store/Sunrain-Music-0.2.1.apk')
         if not apk.exists():
@@ -217,6 +220,8 @@ async def handler(req):
     # The isolated player is initialized before exposing this service.
     if req.path.rstrip('/').casefold() == '/auth/createadmin':
         raise web.HTTPForbidden()
+    if req.method=='GET' and req.path=='/api/song' and req.query.get('sunrainGenre'):
+        return await subset(req)
     allowed={'accept','accept-language','content-type','range','if-range','if-modified-since','if-none-match',
              'authorization','x-nd-authorization','x-nd-client-unique-id','user-agent','last-event-id'}
     hdr={k:v for k,v in req.headers.items() if k.lower() in allowed}
@@ -227,6 +232,9 @@ async def handler(req):
     if uri.origin()!=URL(BACKEND):
         raise web.HTTPBadRequest()
     async with req.app['session'].request(req.method,uri,headers=hdr,data=body,allow_redirects=False) as upstream:
+        if (req.path.lower().removesuffix('.view')=='/rest/getlyricsbysongid' and
+                upstream.status==200 and upstream.content_type=='application/json'):
+            return await lyric_response(req,body,upstream)
         bypass={'transfer-encoding','connection','keep-alive','upgrade','proxy-authenticate','trailer',
                 'access-control-allow-origin','access-control-allow-credentials','set-cookie'}
         headers={k:v for k,v in upstream.headers.items() if k.lower() not in bypass}
@@ -294,6 +302,8 @@ if __name__=='__main__':
     app.cleanup_ctx.append(lifetime)
     app.router.add_get('/studio/health',health)
     registration_routes(app)
+    app.router.add_get('/studio/api/genres',genres,allow_head=False)
+    app.router.add_post('/studio/api/lyrics/report',report_lyrics)
     app.router.add_get('/studio/api/batch',studio,allow_head=False)
     app.router.add_post('/studio/api/batch',studio)
     app.router.add_post('/studio/api/batch/cancel',studio)

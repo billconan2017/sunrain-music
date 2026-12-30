@@ -48,6 +48,7 @@ final class Words {
             case EXPIRED: return s(R.string.expired);
             case HTTP: return s(R.string.http_failure,error.code);
             case SIZE: return s(R.string.too_large);
+            case REFRESH: return s(R.string.refresh_order);
             case API: return s(R.string.api_failure,error.code);
             default: return s(R.string.unreachable);
         }

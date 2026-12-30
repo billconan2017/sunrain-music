@@ -175,12 +175,14 @@ export function createPlayer({
     activate(start, true)
   }
 
-  function enqueue(item) {
-    if (!item) return
-    queue = Object.freeze([...queue, item])
+  function enqueue(...items) {
+    if (!items.length || !items.every(Boolean)) return
+    const start = queue.length
+    queue = Object.freeze([...queue, ...items])
     if (index < 0) activate(0, false)
     else {
-      if (mode === 'shuffle') remaining.push(queue.length - 1)
+      if (mode === 'shuffle')
+        for (let i = start; i < queue.length; i++) remaining.push(i)
       notify()
     }
   }
@@ -243,6 +245,13 @@ export function createPlayer({
     if (!Number.isFinite(+value)) return
     audio.volume = Math.max(0, Math.min(1, +value))
     if (audio.muted && +value > 0) audio.muted = false
+    notify()
+  }
+
+  function setMode(value) {
+    if (!['list', 'single', 'shuffle'].includes(value)) return
+    mode = value
+    resetShuffle(index)
     notify()
   }
 
@@ -340,6 +349,7 @@ export function createPlayer({
     seek,
     setVolume,
     cycleMode,
+    setMode,
     getState,
   }
 }

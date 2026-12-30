@@ -81,7 +81,9 @@ async def review_request(req,lib,job,key,headers):
         raise ValueError('审核动作或版本不正确')
     if not isinstance(reason,str) or len(reason)>160 or any(0xd800<=ord(c)<=0xdfff for c in reason):
         raise ValueError('退回原因请限制在 160 字以内')
-    if job.busy() or lib.indexing or lib.dedup_pending:
+    state=job.get() if job.busy() else {}
+    enriching=state.get('pendingAuto') and state.get('phase')=='enrich'
+    if (job.busy() and not enriching) or lib.indexing or lib.dedup_pending:
         return web.json_response({'message':'还在扫描或整理，请稍后再提交'},status=409,headers=headers)
     fields=validate_fields(body.get('fields',{}))
     if action=='reject' and (fields or not reason.strip()):

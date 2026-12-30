@@ -12,7 +12,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 import org.json.JSONObject;
 
-/** Store only the server-issued Subsonic credentials, never a password. */
+/** Encrypt the Subsonic session and separate playback bookmark. Never persist the web token. */
 final class Vault {
     private static final String NAME = "sunrain.session.1";
     private static final String ALG = "AES/GCM/NoPadding";
@@ -26,17 +26,32 @@ final class Vault {
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
         return gen.generateKey();
     }
-    static void clear(Context c) {
+    static synchronized void clear(Context c) {
         c.getSharedPreferences(NAME,0).edit().clear().apply();
     }
-    static void save(Context c, Library lib) throws Exception {
+    static synchronized void save(Context c, Library lib) throws Exception {
         Cipher aes = Cipher.getInstance(ALG);
         aes.init(Cipher.ENCRYPT_MODE,key());
         byte[] data = aes.doFinal(lib.session().toString().getBytes(StandardCharsets.UTF_8));
-        c.getSharedPreferences(NAME,0).edit().putString("iv", Base64.encodeToString(aes.getIV(),Base64.NO_WRAP))
+        lib.storageId=Base64.encodeToString(aes.getIV(),Base64.NO_WRAP);
+        c.getSharedPreferences(NAME,0).edit().clear().putString("iv",lib.storageId)
                 .putString("body",Base64.encodeToString(data,Base64.NO_WRAP)).apply();
     }
-    static Library load(Context c) {
+    static synchronized void remember(Context context, Library library, Library.Bookmark mark) {
+        android.content.SharedPreferences p=context.getSharedPreferences(NAME,0);
+        if (library.storageId==null || !library.storageId.equals(p.getString("iv",""))) return;
+        if (mark==null) { p.edit().remove("mark").remove("nonce").apply(); return; }
+        try {
+            Cipher aes=Cipher.getInstance(ALG);
+            aes.init(Cipher.ENCRYPT_MODE,key());
+            aes.updateAAD(library.storageId.getBytes(StandardCharsets.UTF_8));
+            JSONObject data=new JSONObject().put("id",mark.id).put("title",mark.title).put("ms",mark.position);
+            byte[] encrypted=aes.doFinal(data.toString().getBytes(StandardCharsets.UTF_8));
+            p.edit().putString("nonce",Base64.encodeToString(aes.getIV(),Base64.NO_WRAP))
+                    .putString("mark",Base64.encodeToString(encrypted,Base64.NO_WRAP)).apply();
+        } catch (Exception ignored) {} // A failed bookmark must not disrupt playback.
+    }
+    static synchronized Library load(Context c) {
         try {
             android.content.SharedPreferences p = c.getSharedPreferences(NAME,0);
             if (!p.contains("body")) return null;
@@ -44,7 +59,17 @@ final class Vault {
             aes.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(p.getString("iv",""),Base64.NO_WRAP)));
             byte[] bytes = aes.doFinal(Base64.decode(p.getString("body",""),Base64.NO_WRAP));
             JSONObject o = new JSONObject(new String(bytes,StandardCharsets.UTF_8));
-            return new Library(o.getString("base"),o);
+            Library lib=new Library(o.getString("base"),o);
+            lib.storageId=p.getString("iv","");
+            if (p.contains("mark")) try {
+                Cipher bookmark=Cipher.getInstance(ALG);
+                bookmark.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(p.getString("nonce",""),Base64.NO_WRAP)));
+                bookmark.updateAAD(lib.storageId.getBytes(StandardCharsets.UTF_8));
+                byte[] payload=bookmark.doFinal(Base64.decode(p.getString("mark",""),Base64.NO_WRAP));
+                JSONObject data=new JSONObject(new String(payload,StandardCharsets.UTF_8));
+                lib.bookmark=new Library.Bookmark(data.getString("id"),data.getString("title"),data.optInt("ms"));
+            } catch (Exception ignored) { p.edit().remove("mark").remove("nonce").apply(); }
+            return lib;
         } catch (Exception e) {
             clear(c);
             return null;

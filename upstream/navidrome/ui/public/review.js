@@ -21,13 +21,19 @@ const node=(tag,cls,label)=>{
 }
 const mmss=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0')
 const tell=s=>{ $('message').textContent=s; $('toast').hidden=false; clearTimeout(toast); toast=setTimeout(()=>$('toast').hidden=true,5500) }
-const leave=()=>location.replace('listen.html')
+function leave(){
+ if(window.parent===window)location.replace('listen.html')
+ else window.parent.postMessage({type:'sunrain:close-admin'},location.origin)
+}
+if(window.parent!==window)$('listen').onclick=e=>{e.preventDefault();leave()}
 window.addEventListener('storage',()=>{if(localStorage.getItem('userId')!==account || !localStorage.getItem('token'))leave()})
-async function api(path,data,audio=false){
+const api=(path,data,audio)=>request('/tracks'+path,data,audio)
+async function request(path,data,audio=false){
  const token=localStorage.getItem('token')
  if(!token || account!==localStorage.getItem('userId')){leave();throw Error('Session changed')}
- const r=await fetch('/studio/api/tracks'+path,{method:data?'POST':'GET',headers:{'X-ND-Authorization':'Bearer '+token,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined,cache:'no-store'})
+ const r=await fetch('/studio/api'+path,{method:data?'POST':'GET',headers:{'X-ND-Authorization':'Bearer '+token,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined,cache:'no-store',mode:'same-origin',redirect:'error',referrerPolicy:'no-referrer',signal:path.startsWith('/batch')?AbortSignal.timeout(20000):undefined})
  if([401,403].includes(r.status)){ leave();throw Error('Access denied') }
+ if(account!==localStorage.getItem('userId')||!localStorage.getItem('token')){leave();throw Error('Session changed')}
  const renewed=r.headers.get('X-ND-Authorization')
  if(r.ok && renewed && localStorage.getItem('token')===token)localStorage.setItem('token',renewed.replace(/^Bearer /i,''))
  if(r.ok && audio) return r.blob()
@@ -35,6 +41,99 @@ async function api(path,data,audio=false){
  if(!r.ok)throw Error(parsed.message || tr('请求未完成|Request failed'))
  return parsed
 }
+
+// Poll the small job record only. Never rebuild the editor during a batch.
+let batch, batchTimer, batchEpoch=0, sending=false, reconnecting=false, reading=false
+const busy=()=>['indexing','running','cancelling'].includes(batch?.status)
+const changed=()=>rows.some(r=>r.manual.size || r.picked)
+const canStart=()=>snapshot.inplace===true && !snapshot.indexing && !snapshot.dedupPending &&
+ !busy() && !!batch && !sending && !reconnecting && !reading && !locked
+const phaseNames={
+ indexing:'正在检查曲库|Checking library',
+ match:'第一阶段 · 识别待审曲目|Step 1 · Identifying pending tracks',
+ enrich:'第二阶段 · 补齐缺失资料|Step 2 · Filling missing metadata',
+ cancelling:'正在取消，等待当前操作完成|Cancelling after the current operation',
+ done:'已完成|Complete', failed:'任务失败|Failed', cancelled:'已取消|Cancelled',
+}
+const phase=j=>j?.status==='running'?(j.phase==='enrich'?'enrich':'match'):j?.status
+function drawBatch(){
+ const active=busy()
+ const ours=batch?.pendingAuto===true && batch.status!=='idle'
+ $('bulk').hidden=snapshot.inplace!==true && !ours
+ $('bulk').classList.toggle('active',active)
+ $('batchStart').hidden=active || snapshot.inplace!==true
+ $('batchStart').disabled=!canStart()
+ $('batchStop').hidden=!active||!ours
+ $('batchStop').disabled=sending || batch?.status==='cancelling'
+ $('batchRefresh').hidden=!ours
+ $('batchRefresh').disabled=reading||locked
+ $('approve').disabled=$('reject').disabled=active||sending||reading
+ const bar=$('batchProgress')
+ bar.hidden=$('batchStats').hidden=!ours
+ $('batchTrack').hidden=true
+ let state='只自动处理高置信结果，执行前请确认已备份原曲。|Only high-confidence matches are saved. Back up your originals first.'
+ if(ours){
+  const {total=0,processed=0,recognized=0,covers=0,lyrics=0,errors=0,current=''}=batch
+  bar.max=total||1
+  if(total||!active)bar.value=processed
+  else bar.removeAttribute('value')
+  state=phaseNames[phase(batch)]||'处理中|Working'
+  if(total)state=tr(state)+'  ·  '+processed+' / '+total
+  if(!active)state=tr(state)+tr('。请刷新列表核对结果。|. Refresh the list to check results.')
+  $('batchStats').textContent=[
+   tr('已识别|Identified')+' '+recognized, tr('封面|Covers')+' '+covers,
+   tr('歌词|Lyrics')+' '+lyrics,tr('错误|Errors')+' '+errors,
+  ].join('  ·  ')
+  if(active && current && !/[\\/?#=]/.test(current)){
+    $('batchTrack').textContent=tr('当前曲目 · |Current track · ')+String(current).slice(0,100)
+    $('batchTrack').hidden=false
+  }
+ }else if(active)state='整理页有任务进行中，请稍候。|Another job is running in Studio.'
+ else if(snapshot.indexing||snapshot.dedupPending)state='扫描和声音比对完成后可执行。|Wait for scanning and audio comparison to finish.'
+ if(reconnecting)state='暂时无法读取进度，稍后自动重试。|Progress unavailable. Retrying shortly.'
+ else if(sending)state='正在提交，请稍候…|Submitting…'
+ text($('batchState'),state)
+}
+async function updateBatch(action='poll'){
+ const write=action!=='poll'
+ if(sending || action==='start' && !canStart() ||
+    action==='cancel' && (!busy()||!batch.pendingAuto||batch.status==='cancelling'))return
+ clearTimeout(batchTimer)
+ const epoch=++batchEpoch
+ sending=write
+ if(write)drawBatch()
+ try{
+  const options=action==='start'
+    ? {scope:'全部',inplace:true,onlyMissing:true,tags:true,cover:true,lyrics:true,dryRun:false,pendingAuto:true}
+    : action==='cancel'?{}:undefined
+  const result=await request(action==='cancel'?'/batch/cancel':'/batch',options)
+  if(epoch!==batchEpoch)return
+  const previous=batch
+  batch=result
+  reconnecting=false
+  if(batch.pendingAuto && previous && phase(previous)!==phase(batch) && phaseNames[phase(batch)])
+    tell(tr(phaseNames[phase(batch)]))
+ }catch{
+  if(epoch!==batchEpoch)return
+  reconnecting=true
+  if(write)tell(tr('操作未确认，请核对任务状态后重试。|Request unconfirmed. Check job status before retrying.'))
+ }finally{
+  if(epoch===batchEpoch){
+   sending=false
+   drawBatch()
+   if(busy()||reconnecting)batchTimer=setTimeout(updateBatch,reconnecting?6000:2500)
+  }
+ }
+}
+$('batchStart').onclick=()=>{if(canStart())$('batchDialog').showModal()}
+$('batchBack').onclick=()=>$('batchDialog').close()
+$('batchForm').onsubmit=e=>{
+ e.preventDefault()
+ $('batchDialog').close()
+ if(canStart())updateBatch('start')
+}
+$('batchStop').onclick=()=>updateBatch('cancel')
+$('batchRefresh').onclick=()=>refresh(true)
 function category(r){
  const p=r.reviewIssues || {}
  if(Object.values(p).some(x=>x==='garbled'||x==='invalid'))return 'broken'
@@ -201,26 +300,52 @@ function step(delta){
  if(n<offset||n>=offset+limit){offset=Math.floor(n/limit)*limit;draw()}
  show(visible[n]);$('row-'+current.id)?.scrollIntoView({block:'nearest'})
 }
-async function refresh(){
- if(locked)return
+async function refresh(manual=false,afterSave=false){
+ if(locked||reading)return
+ if(manual && changed() && !window.confirm(tr('刷新会丢弃版本已变更曲目的未保存输入，继续吗？|Refreshing discards unsaved edits for tracks whose version has changed. Continue?')))return
+ const editing=()=>!manual && !afterSave && snapshot.tracks &&
+  (busy()||changed()||$('dialog').open||$('batchDialog').open)
+ if(editing())return
  clearTimeout(nextTimer)
+ nextTimer=undefined
+ reading=true
+ $('reset').disabled=true
+ $('waiting').setAttribute('aria-busy','true')
+ text($('waiting').firstElementChild,'正在读取曲目和审核记录，大型曲库可能需要一些时间。|Loading tracks and reviews. Large libraries may take a moment.')
+ const overview=document.querySelector('.intro p')
+ drawBatch()
  try{
   const result=await api('')
-  const overview=document.querySelector('.intro p')
   if(result.indexing && !result.tracks.length){
    text(overview,'扫描曲库中，页面将自动刷新…|Scanning library…')
    nextTimer=setTimeout(refresh,6000);return
   }
+  if(editing()){
+   text(overview,'曲库已更新。请在完成编辑后刷新列表。|Library updated. Refresh after editing.')
+   return
+  }
   snapshot=result
-  const dirty=new Map(rows.filter(r=>r.manual.size).map(r=>[r.reviewVersion,r]))
+  const dirty=new Map(rows.filter(r=>r.manual.size||r.picked).map(r=>[r.reviewVersion,r]))
   rows=result.tracks.map(r=>dirty.get(r.reviewVersion)||prepare(r))
   current=rows.find(r=>r.id===current?.id)
+  $('waiting').hidden=true
+  document.querySelector('.work').hidden=false
   overview.textContent=tr('未通过审核的歌曲不会发布。|Unapproved tracks stay private. ')+
    (result.inplace?tr('确认后直接写回原文件。|Approved edits update originals.'):tr('已启用副本模式。|Copy mode enabled.'))+
    (result.indexing||result.dedupPending?tr(' 扫描中…| Scanning…'):'')
   draw()
   if(result.indexing||result.dedupPending)nextTimer=setTimeout(refresh,9000)
- }catch(e){tell(e.message)}
+ }catch{
+  const failure='未能读取曲库，请点「刷新」重试。|Could not load the library. Select Refresh to retry.'
+  text(overview,failure)
+  text($('waiting').firstElementChild,failure)
+  tell(tr(failure))
+ }finally{
+  $('waiting').setAttribute('aria-busy',String(!!nextTimer&&!snapshot.tracks))
+  reading=false
+  $('reset').disabled=false
+  drawBatch()
+ }
 }
 $('listenSample').onclick=async()=>{
  const r=current
@@ -250,6 +375,7 @@ $('rematch').onclick=async()=>{
    if(r!==current||!pick.value)return
    const x=candidates[Number(pick.value)]
    for(const k of fields)if(!r.manual.has(k)&&x[k])r.values[k]=String(x[k])
+   r.picked=true
    matrix(r,true)
   }
   pick.hidden=false;pick.focus()
@@ -257,7 +383,7 @@ $('rematch').onclick=async()=>{
 }
 let decision
 function confirmAction(action){
- if(!current||locked)return
+ if(!current||locked||busy()||sending||reading)return
  const r=current
  const reject=action==='reject', manual=action==='resubmit'
  const edits={}
@@ -290,7 +416,7 @@ $('confirm').onsubmit=async e=>{
   $('dialog').close()
   tell(tr(action==='approve'?'审核已保存，播放库将在扫描后更新。|Approved. Playback updates after the next scan.':action==='resubmit'?'已移回待审列表。|Returned to pending.':'已退回手工补录。|Returned to manual entry.'))
   current=next;locked=false
-  await refresh()
+  await refresh(false,true)
   if(!current)document.body.classList.remove('inspecting')
  }catch(e){$('dialog').close();tell(e.message)}finally{locked=false;$('commit').disabled=false}
 }
@@ -302,7 +428,7 @@ $('lang').onclick=()=>{localStorage.setItem('locale',en?'zh-Hans':'en');location
 $('dismiss').onclick=()=>$('toast').hidden=true
 $('back').onclick=()=>{document.body.classList.remove('inspecting');$('row-'+current?.id)?.focus()}
 $('query').oninput=$('filter').onchange=()=>{offset=0;draw()}
-$('reset').onclick=refresh
+$('reset').onclick=()=>{refresh(true);updateBatch()}
 $('clear').onclick=()=>{tab='all';$('query').value=$('filter').value='';offset=0;draw()}
 $('before').onclick=()=>{offset=Math.max(0,offset-limit);draw()}
 $('after').onclick=()=>{offset+=limit;draw()}
@@ -312,9 +438,22 @@ if(en){
  for(const [key,value] of Object.entries({lang:'中文',adminLabel:'Admin',listen:'Player',studio:'Studio',accounts:'Accounts',back:'List',reset:'Refresh',listenSample:'Preview audio',rematch:'Find matches',clear:'View all',cancel:'Cancel',placeholder:'Select a track',destination:'Candidate · editable',column:'Issue'}))$(key).textContent=value
  $('query').placeholder='Search titles, artists or files'
  document.querySelector('h1').textContent='Track review'
- document.querySelector('h2').textContent='Details'
+ document.querySelector('#detail h2').textContent='Details'
  document.querySelector('.progress p').firstChild.textContent='Published '
  document.querySelector('.intro p').textContent='Loading…'
+ $('empty').querySelector('strong').textContent='No matching tracks'
+ $('progress').setAttribute('aria-label','Published tracks')
+ $('query').setAttribute('aria-label','Search tracks')
+ $('filter').setAttribute('aria-label','Filter issues')
+ $('batchName').textContent='Automatic matching'
+ $('batchRefresh').textContent='Refresh list'
+ $('batchStart').textContent='Identify pending tracks'
+ $('batchStop').textContent='Cancel job'
+ $('batchQuestion').textContent='Identify pending tracks?'
+ $('batchPolicy').textContent='This checks pending tracks across the entire library, regardless of your filters. Only clear credits, audio fingerprints or unique matches qualify. Garbled tags and tracks returned for manual entry are skipped.'
+ $('batchWarning').textContent='Verified high-confidence results are written to original files and published. The job then looks for missing tags, artwork and lyrics. Online searches send relevant metadata. Cancelling does not undo completed writes.'
+ $('batchCommit').textContent='Update originals'
+ $('batchBack').textContent='Go back'
  document.querySelector('.head span:nth-child(2)').textContent='Track / Artist'
  document.querySelector('.head span:last-child').textContent='Time'
  document.querySelector('.heading span:first-child').textContent='Field'
@@ -322,4 +461,5 @@ if(en){
  $('reason-box').firstChild.textContent='Reason'
 }
 $('inspector').hidden=true
+updateBatch()
 refresh()

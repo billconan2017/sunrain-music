@@ -36,13 +36,16 @@ final class LyricPane extends ScrollView {
         addView(text);
     }
     void display(Lyrics value, boolean failed) {
+        display(value,failed,false);
+    }
+    void display(Lyrics value, boolean failed, boolean hidden) {
         lyrics=value;
         selected=-1;
         manualUntil=0;
         follow=false;
         touching=false;
         text.setTextColor(value!=null && value.synced()?DIM:TEXT);
-        String body = failed?s(R.string.failed_lyrics):value==null?s(R.string.loading_lyrics):
+        String body = hidden?s(R.string.lyrics_hidden):failed?s(R.string.failed_lyrics):value==null?s(R.string.loading_lyrics):
                 value.text.isEmpty()?s(R.string.no_lyrics):value.text;
         text.setText(body, TextView.BufferType.SPANNABLE);
         scrollTo(0,0);

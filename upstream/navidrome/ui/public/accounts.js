@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { logout } from './listen-api.js?v=040a'
+import { logout } from './listen-api.js?v=042a'
+
+if (window.parent !== window) {
+  for (const link of document.querySelectorAll('a[href="./listen.html"]')) {
+    link.addEventListener('click', (event) => {
+      event.preventDefault()
+      window.parent.postMessage({ type: 'sunrain:close-admin' }, location.origin)
+    })
+  }
+}
 
 const $ = (selector) => document.querySelector(selector)
 const labels = {
@@ -139,7 +148,7 @@ async function call(path, payload) {
   if (sessionIssue()) throw new Error('changed')
   const refreshed = response.headers.get('X-ND-Authorization')
   if (refreshed && token === localStorage.getItem('token'))
-    localStorage.setItem('token', refreshed)
+    localStorage.setItem('token', refreshed.replace(/^Bearer /i, ''))
   return data
 }
 

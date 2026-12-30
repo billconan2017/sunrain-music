@@ -7,8 +7,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; media-src blob:; form-action 'none'; base-uri 'none'">
   <title>曲目审核 · Sunrain Music</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="review.css?v=040a">
-  <script defer src="review.js?v=040a"></script>
+  <link rel="stylesheet" href="review.css?v=042a">
+  <script defer src="review.js?v=042a"></script>
 </head>
 <body>
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -48,7 +48,24 @@
         <progress id="progress" aria-label="审核进度"></progress>
       </div>
     </div>
-    <div class="work">
+    <section id="bulk" aria-labelledby="batchName" hidden>
+      <div class="batchInfo">
+        <h2 id="batchName">批量识别待审</h2>
+        <p id="batchState" role="status"></p>
+        <progress id="batchProgress" aria-labelledby="batchName" hidden></progress>
+        <p id="batchStats" hidden></p>
+        <small id="batchTrack" hidden></small>
+      </div>
+      <div class="buttons">
+        <button id="batchRefresh" class="secondary" hidden>刷新列表</button>
+        <button id="batchStop" class="secondary" hidden>取消任务</button>
+        <button id="batchStart" class="primary" disabled>批量识别待审</button>
+      </div>
+    </section>
+    <div id="waiting" role="status" aria-busy="true">
+      <span>正在读取曲目和审核记录，大型曲库可能需要一些时间。</span>
+    </div>
+    <div class="work" hidden>
       <section id="queue" aria-label="审核列表">
         <nav id="tabs" aria-label="审核状态"></nav>
         <div class="filters">
@@ -80,7 +97,7 @@
           <button class="square" id="next" aria-label="下一首"><svg class="i"><use href="#icon-next"/></svg></button>
         </div>
         <div class="empty" id="placeholder" hidden>从列表中选择曲目进行审核</div>
-        <div id="inspector">
+        <div id="inspector" hidden>
           <div class="record">
             <div id="art"></div>
             <div class="meta">
@@ -110,6 +127,17 @@
       </section>
     </div>
   </main>
+  <dialog id="batchDialog" aria-labelledby="batchQuestion" aria-describedby="batchPolicy batchWarning">
+    <form id="batchForm" method="dialog">
+      <h2 id="batchQuestion">开始批量识别待审曲目？</h2>
+      <p id="batchPolicy">检查全库待审曲目，不受当前筛选影响。只依据明确署名、音频指纹或唯一匹配自动识别。跳过乱码和已退回手工补录的曲目。</p>
+      <p id="batchWarning">高置信结果通过核验后将直接写回原文件并发布，随后尝试补齐缺失的标签、封面和歌词。在线查询会发送必要的曲目信息。取消不能撤销已完成的写入。</p>
+      <div class="buttons">
+        <button type="button" class="secondary" id="batchBack" autofocus>暂不执行</button>
+        <button type="submit" class="primary" id="batchCommit">确认原位写回</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="dialog" aria-labelledby="dialog-title">
     <form id="confirm" method="dialog">
       <h2 id="dialog-title"></h2>

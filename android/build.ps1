@@ -51,10 +51,11 @@ try {
     $options = 'package cn.sunrain.music; final class BuildOptions { static final String DEFAULT_SERVER="' + $DefaultServer + '"; }'
     [IO.File]::WriteAllText("$PSScriptRoot\$tmp\gen\BuildOptions.java",$options)
     $sources = (Get-ChildItem -Path 'src',"$tmp\gen" -Recurse -Filter '*.java').FullName
-    # Open the stub archive in the local work tree. Some Windows JDKs cannot
+    # Open SDK archives in the local work tree. Some Windows JDKs cannot
     # canonicalize an external SDK path when closing javac's ZIP filesystem.
     Copy-Item -LiteralPath "$bt\core-lambda-stubs.jar" -Destination "$tmp\stubs.jar"
-    & "$bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$jar;$tmp\stubs.jar" -d "$tmp\classes" $sources
+    Copy-Item -LiteralPath $jar -Destination "$tmp\android.jar"
+    & "$bin\javac.exe" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$tmp\android.jar;$tmp\stubs.jar" -d "$tmp\classes" $sources
     & "$bin\jar.exe" cf "$tmp\app.jar" -C "$tmp\classes" .
     & "$bin\java.exe" -cp "$bt\lib\d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib $jar --output $tmp "$tmp\app.jar"
     $classes = & "$bt\dexdump.exe" -f "$tmp\classes.dex" | Select-String 'Class descriptor'

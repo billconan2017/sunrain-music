@@ -15,6 +15,7 @@ public final class LibraryTest {
     private static int count;
     private static String payload="", path="", query="";
     private static int code=200;
+    private static String tailPage;
     private static void check(boolean ok) {
         if (!ok) throw new AssertionError("Failed check "+(count+1));
         count++;
@@ -35,14 +36,31 @@ public final class LibraryTest {
                 JSONObject login=new JSONObject(request.toString(StandardCharsets.UTF_8));
                 check(getRequestMethod().equals("POST"));
                 check(NAME.equals(login.getString("username")) && PASS.equals(login.getString("password")));
+            } else if (path.equals("/api/song")) {
+                check("Bearer unneeded".equals(getRequestProperty("X-ND-Authorization")));
+                check(query.contains("missing=false") && query.contains("_sort=title&_order=ASC"));
+                check(!query.contains("unneeded") && !query.contains("u="));
+            } else if (path.startsWith("/studio/api/")) {
+                check("Bearer unneeded".equals(getRequestProperty("X-ND-Authorization")));
+                check(query==null);
+                if (path.equals("/studio/api/genres")) {
+                    check(getRequestMethod().equals("GET") && request.size()==0);
+                } else {
+                    check(path.equals("/studio/api/lyrics/report") && getRequestMethod().equals("POST"));
+                    check("application/json".equals(getRequestProperty("Content-Type")));
+                    String body=request.toString(StandardCharsets.UTF_8);
+                    check(body.equals("{\"id\":\"甲\"}") || body.equals("{\"id\":\"b\"}"));
+                }
             } else {
+                check(getRequestProperty("X-ND-Authorization")==null);
                 check(query.contains("u=%E6%B5%8B+%2B%26") && query.contains("s=abc&t=def"));
                 check(!query.contains(PASS));
             }
             return code;
         }
         @Override public InputStream getInputStream() {
-            return new ByteArrayInputStream(payload.getBytes(StandardCharsets.UTF_8));
+            String data=tailPage!=null && query!=null && query.contains("songOffset=300")?tailPage:payload;
+            return new ByteArrayInputStream(data.getBytes(StandardCharsets.UTF_8));
         }
     }
     private static void success(String data) {
@@ -61,6 +79,53 @@ public final class LibraryTest {
                 .put("subsonicToken","def").put("token","unneeded").toString();
         Library api=Library.login(SERVER,NAME,PASS);
         check(!api.session().toString().contains(PASS) && !api.session().toString().contains("unneeded"));
+        payload="[{\"id\":\"甲\",\"title\":\"乙\",\"sunrainCoverArt\":\"al-a\",\"starred\":true,"
+                +"\"participants\":{\"composer\":[{\"name\":\"丙\"}]}},{\"id\":\"b\",\"hasCoverArt\":true}]";
+        java.util.List<Library.Item> page=api.browse(TRACKS,"",0);
+        check(query.endsWith("_start=0&_end=60") && page.size()==2);
+        check(page.get(0).art.equals("al-a") && page.get(0).favorite && page.get(0).composer.equals("丙"));
+        check(page.get(1).art.equals("mf-b") && !page.get(1).favorite);
+        api.browse(TRACKS,"a+b&c",60);
+        check(query.endsWith("_start=60&_end=120&title=a%2Bb%26c"));
+        api.browse(TRACKS,"a+b&c",60,"+x &c");
+        check(query.endsWith("_start=60&_end=120&title=a%2Bb%26c&sunrainGenre=%2Bx+%26c"));
+        check(api.nativeAccess());
+        payload="{\"genres\":[{\"id\":\"+x &c\",\"name\":\"甲\",\"count\":123}]}";
+        Library.Genre genre=api.genres().get(0);
+        check(genre.id.equals("+x &c") && genre.name.equals("甲") && genre.count==123);
+        payload="{\"ok\":false,\"scope\":\"library\"}";
+        try { api.reportLyrics("甲"); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.API && !api.reported("甲")); }
+        payload="{\"ok\":true,\"scope\":\"personal\"}";
+        check(!api.reportLyrics("甲") && api.reported("甲") && api.lyrics(page.get(0)).text.isEmpty());
+        payload="{\"ok\":true,\"scope\":\"library\"}";
+        check(api.reportLyrics("b") && api.reported("b"));
+        code=401;
+        try { api.browse(TRACKS,"",60); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.REFRESH); }
+        code=200;
+        api=new Library(SERVER,api.session());
+        check(!api.nativeAccess());
+        try { api.genres(); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.EXPIRED); }
+        try { api.reportLyrics("甲"); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.EXPIRED && !api.reported("甲")); }
+        try { api.browse(TRACKS,"",0,"x"); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.REFRESH); }
+        StringBuilder rows=new StringBuilder();
+        for (int i=0;i<300;i++) {
+            if (i>0) rows.append(',');
+            rows.append(String.format(java.util.Locale.ROOT,"{\"id\":\"%d\",\"title\":\"Z%03d\"}",i,299-i));
+        }
+        success("\"searchResult3\":{\"song\":[{\"id\":\"x\",\"title\":\"A\"}]}");
+        tailPage=payload;
+        success("\"searchResult3\":{\"song\":["+rows+"]}");
+        page=api.browse(TRACKS,"",0);
+        check(page.size()==60 && page.get(0).title.equals("A") && page.get(59).title.equals("Z058"));
+        check(api.browse(TRACKS,"",60).get(0).title.equals("Z059"));
+        check(api.browse(TRACKS,"",300).size()==1);
+        tailPage=null;
+        api.refreshIndex();
         String songs="{\"song\":[{\"id\":\"a &b\",\"title\":\"测试\",\"duration\":42,\"suffix\":\"flac\",\"coverArt\":\"c1\"}]}";
         success("\"searchResult3\":"+songs);
         Library.Item item=api.browse(TRACKS,"",0).get(0);
@@ -70,10 +135,18 @@ public final class LibraryTest {
         check(query.contains("query=a%2Bb%26c") && query.contains("songOffset=60"));
         check(api.stream(item,false).endsWith("id=a+%26b&format=raw"));
         check(api.stream(item,true).endsWith("format=mp3&maxBitRate=256"));
-        success("\"albumList2\":{\"album\":[{\"id\":\"a\",\"name\":\"专辑\",\"songCount\":1}]}");
-        check(api.browse(ALBUMS,"",0).get(0).count==1 && path.equals("/rest/getAlbumList2.view"));
-        success("\"album\":"+songs);
-        check(api.browse(ALBUM,"a",0).size()==1 && path.equals("/rest/getAlbum.view"));
+        success("\"song\":{\"id\":\"a &b\",\"title\":\"甲\"}");
+        check(api.song("a &b").title.equals("甲") && path.equals("/rest/getSong.view"));
+        try { api.song("missing"); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.API); }
+        api.favorite(item,true);
+        check(path.equals("/rest/star.view") && query.endsWith("&id=a+%26b") && item.favorite);
+        code=503;
+        try { api.favorite(item,false); throw new AssertionError(); }
+        catch (Library.Error ex) { check(item.favorite); }
+        code=200;
+        api.favorite(item,false);
+        check(path.equals("/rest/unstar.view") && !item.favorite);
         success("\"randomSongs\":"+songs);
         check(api.browse(RANDOM,"",0).size()==1 && path.equals("/rest/getRandomSongs.view"));
         success("\"starred2\":{}");
@@ -108,6 +181,7 @@ public final class LibraryTest {
             Lyrics plain = api.lyrics(item);
             check(!plain.synced() && plain.text.equals("甲\n乙") && plain.lineAt(4000)==-1);
         }
+        api.refreshIndex();
         payload="{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":40}}}";
         try { api.browse(TRACKS,"",0); throw new AssertionError(); }
         catch (Library.Error ex) { check(ex.issue==Library.Issue.EXPIRED); }
@@ -115,7 +189,7 @@ public final class LibraryTest {
         try { Library.login(SERVER,NAME,PASS); throw new AssertionError(); }
         catch (Library.Error ex) { check(ex.issue==Library.Issue.WRONG_LOGIN); }
         code=503;
-        try { api.browse(ALBUMS,"",0); throw new AssertionError(); }
+        try { api.browse(FAVORITES,"",0); throw new AssertionError(); }
         catch (Library.Error ex) { check(ex.issue==Library.Issue.HTTP && ex.code==503); }
         code=200;
         payload="{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":70}}}";
@@ -126,6 +200,12 @@ public final class LibraryTest {
         success("\"searchResult3\":{\"song\":[{\"id\":\"no-tags\"}]}");
         Library.Item bare=api.browse(TRACKS,"",0).get(0);
         check(bare.artist.isEmpty() && bare.title.isEmpty());
+        api.close();
+        try { api.browse(TRACKS,"",0); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.EXPIRED); }
+        try { api.favorite(item,true); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.EXPIRED); }
+        check(new Library.Bookmark("甲","乙",-1).position==0);
         System.out.println("Library mock checks passed: "+count);
     }
 }

@@ -47,6 +47,22 @@ class ReviewLibrary(unittest.TestCase):
     def row(self, name='one.mp3'):
         return next(t for t in self.lib.listing()['tracks'] if t['path']=='歌曲/'+name)
 
+    def test_confirmed_pending_job_publishes_after_safe_write(self):
+        path=self.song(title='云下灯塔')
+        self.lib.refresh(True)
+        job=Batch(self.lib)
+        with patch('auto_batch.Matcher.propose',return_value=({'artist':'纸舟甲'},'credits')), \
+                patch('auto_batch._extras',return_value=None):
+            job.start(OPTIONS | dict(pendingAuto=True,inplace=True))
+            job.thread.join(15)
+        self.assertEqual(job.get()['status'],'done',job.get())
+        self.assertEqual(job.get()['recognized'],1)
+        self.assertTrue(self.row()['published'])
+        self.assertEqual(tagcore.read_tags(path)['artist'],'纸舟甲')
+        self.assertEqual(list(self.music.iterdir()),[path])
+        before,after=self.lib.db.execute('SELECT before_id,after_id FROM recognition_log').fetchone()
+        self.assertTrue(after and before!=after)
+
     def test_missing_identity_kept_out_of_view_candidates_and_batch(self):
         path = self.song('甲乙 - 候选曲名.mp3', title='候选曲名')
         path.with_suffix('.lrc').write_text('test')

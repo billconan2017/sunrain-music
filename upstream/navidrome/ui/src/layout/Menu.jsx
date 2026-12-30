@@ -159,7 +159,6 @@ const Menu = ({ dense = false }) => {
         <MenuItem
           component="a"
           href="./accounts.html"
-          target="_blank"
           rel="noopener noreferrer"
           title={requestsLabel}
           aria-label={requestsLabel}

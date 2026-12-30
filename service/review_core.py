@@ -31,6 +31,10 @@ _ADVERTISEMENT = re.compile(
 
 @lru_cache(maxsize=32768)
 def _garbled(text):
+    # Some players concatenate a valid Chinese artist and a second, damaged
+    # credit. A whole-field roundtrip cannot recover these mixed strings.
+    if _HAN.search(text) and re.search(r'[\u00c0-\u00ff]{6}',text):
+        return True
     if (re.search(r'�|锟斤拷|ï¿½|烫{3,}|屯{3,}', text)
             or any(unicodedata.category(c) in {'Cc', 'Cs', 'Co', 'Cf'} for c in text)):
         return True
@@ -88,6 +92,9 @@ def screen(tags):
         elif (key == 'artist' and text.casefold() in ('群星', 'various artists')
               or _ADVERTISEMENT.search(text)):
             issues[key] = 'placeholder'
+    title,artist=tags.get('title'),tags.get('artist')
+    if isinstance(title,str) and title==artist and len(title)>14 and re.search(r'环绕|魔锯|试听|串烧|请收藏|下载|音乐论坛|特效', title):
+        issues['artist']='placeholder'
     return issues
 
 

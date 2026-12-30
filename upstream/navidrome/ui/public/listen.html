@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
 <html lang="zh-Hans">
   <head>
     <meta charset="utf-8" />
@@ -8,10 +9,14 @@
     />
     <meta name="referrer" content="no-referrer" />
     <meta name="theme-color" content="#0d5646" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'"
+    />
     <title>Sunrain · 音乐</title>
     <link rel="icon" href="./favicon.ico" />
-    <link rel="stylesheet" href="./listen.css?v=040a" />
-    <script type="module" src="./listen.js?v=040a"></script>
+    <link rel="stylesheet" href="./listen.css?v=043b" />
+    <script type="module" src="./listen.js?v=043a"></script>
   </head>
   <body>
     <audio id="sound" preload="metadata"></audio>
@@ -54,68 +59,86 @@
       </div>
     </dialog>
     <div id="shell" hidden>
-      <aside>
-        <div class="brand"></div>
-        <nav id="menu"></nav>
-        <section id="lists"></section>
-        <footer hidden>
-          <small data-t="management"></small>
-          <a
-            id="review"
-            href="./review.html"
-            target="_blank"
-            rel="noopener noreferrer"
-            hidden
-          ></a>
-          <a
-            id="manage"
-            href="./#/studio"
-            target="_blank"
-            rel="noopener noreferrer"
-            hidden
-          ></a>
-          <a
-            id="accounts"
-            href="./accounts.html"
-            target="_blank"
-            rel="noopener"
-            hidden
-          ></a>
-        </footer>
-      </aside>
       <main>
         <header>
-          <button class="back" data-a="back"></button>
-          <form id="find" role="search">
-            <button id="loupe"></button
-            ><input
-              type="search"
-              id="query"
-              maxlength="100"
-              autocomplete="off"
-            />
-          </form>
-          <div class="right">
-            <button
-              data-a="user"
-              id="adminMenu"
-              aria-controls="accountMenu"
-              data-t="management"
-              hidden
-            ></button>
-            <button data-a="lang" class="switch"></button
-            ><button
-              id="openUser"
-              data-a="user"
-              aria-controls="accountMenu"
-            ></button>
-          </div>
-          <div id="accountMenu" hidden>
-            <span></span><button data-a="logout" data-t="logout"></button>
+          <div class="headWrap">
+            <div class="brand"></div>
+            <form id="find" role="search">
+              <button id="loupe"></button>
+              <input
+                type="search"
+                id="query"
+                maxlength="100"
+                autocomplete="off"
+                enterkeyhint="search"
+              />
+            </form>
+            <div class="right">
+              <button
+                data-a="user"
+                id="adminMenu"
+                aria-controls="accountMenu"
+                data-t="management"
+                hidden
+              ></button>
+              <button data-a="lang" class="switch"></button>
+              <button
+                id="openUser"
+                data-a="user"
+                aria-controls="accountMenu"
+              ></button>
+            </div>
+            <div id="accountMenu" hidden>
+              <span></span>
+              <div id="adminLinks" hidden></div>
+              <button data-a="logout" data-t="logout"></button>
+            </div>
           </div>
         </header>
-        <div id="page" aria-busy="false"></div>
+        <div class="library">
+          <section class="shelf" aria-labelledby="libraryTitle">
+            <div class="toolbar">
+              <div class="titleArea">
+                <h1 id="libraryTitle" class="cut"></h1>
+                <small id="counter" role="status"></small>
+              </div>
+              <div class="tools">
+                <button data-a="fav" id="filterFav"></button>
+                <label class="picker" id="pickList" hidden>
+                  <span></span
+                  ><select id="lists"></select>
+                </label>
+                <label class="picker" id="pickOrder">
+                  <span></span
+                  ><select id="sort"></select>
+                </label>
+                <button data-a="direction" id="direction"></button>
+                <button class="primary" id="shuffle" data-a="shuffle"></button>
+              </div>
+            </div>
+            <div id="genres" hidden>
+              <strong data-t="genre"></strong>
+              <div id="genreChoices" role="group"></div>
+              <label id="genrePicker" class="picker">
+                <span></span
+                ><select id="genreSelect"></select>
+              </label>
+            </div>
+            <div id="page" aria-busy="false"></div>
+          </section>
+          <aside id="side" hidden>
+            <section id="spot"></section>
+            <div id="upNext"></div>
+          </aside>
+        </div>
       </main>
+      <section id="adminPanel" hidden aria-labelledby="adminTitle">
+        <div class="panelHead">
+          <strong id="adminTitle"></strong>
+          <button data-a="closeAdmin" id="closeAdmin"></button>
+        </div>
+        <div id="adminHost"></div>
+      </section>
       <section id="full" hidden>
         <div class="detail">
           <div class="nowHead">
@@ -124,7 +147,18 @@
             <button data-a="favNow" id="detailLike"></button>
           </div>
           <div id="record"></div>
-          <div id="verse" tabindex="0"></div>
+          <section class="lyricPane">
+            <div id="verse" tabindex="0"></div>
+            <div class="lyricBar" hidden>
+              <span id="plainHint" data-t="plain" hidden></span>
+              <div id="syncTools" hidden>
+                <button data-a="earlier" data-t="earlier"></button>
+                <button data-a="resetOffset" id="offset"></button>
+                <button data-a="later" data-t="later"></button>
+              </div>
+              <button data-a="report" id="report" data-t="report"></button>
+            </div>
+          </section>
         </div>
       </section>
       <div id="queue" hidden>
@@ -156,6 +190,19 @@
         </div>
       </section>
     </div>
+    <dialog id="reportDialog" aria-labelledby="reportTitle">
+      <h2 id="reportTitle" data-t="reportTitle"></h2>
+      <p id="reportSong"></p>
+      <p id="reportHint"></p>
+      <div class="signLinks">
+        <button data-a="dismissReport" data-t="cancel" autofocus></button>
+        <button
+          class="primary"
+          data-a="sendReport"
+          data-t="sendReport"
+        ></button>
+      </div>
+    </dialog>
     <div id="toast" hidden role="status"></div>
   </body>
 </html>

@@ -295,3 +295,35 @@ textarea { margin: 6px 0 15px; resize: vertical; color: var(--ink); }
 #preview{width:100%;height:42px;margin:5px 0 10px}.record small,#reason{overflow-wrap:anywhere;white-space:normal}#file{display:block;white-space:normal;line-height:1.5;word-break:break-word}
 #list{max-height:610px}.mast .wrap{flex-wrap:wrap;height:auto;min-height:72px;padding-block:10px}.wordmark{margin-right:0}
 @media(max-width:670px){.mast .wrap{gap:6px}.links{order:3;justify-content:space-evenly;width:100%;padding-top:6px}.wordmark{margin-right:auto}.quiet{padding:6px}#tabs{overflow-x:auto}#tabs button{white-space:nowrap}.pager{gap:4px}.header{font-size:12px}}
+#waiting {
+  display: grid; place-items: center; align-content: center; gap: 16px;
+  min-height: 32vh; padding: 26px; text-align: center; color: var(--mute);
+  background: white; border: 1px solid var(--rule); border-radius: 17px;
+}
+#waiting[aria-busy=true]::before {
+  content: ""; width: 30px; height: 30px;
+  border: 3px solid #d2e7dd; border-top-color: var(--pine);
+  border-radius: 50%; animation: spin .85s linear infinite;
+}
+#bulk {
+  display: flex; align-items: center; gap: 24px; padding: 17px 22px;
+  background: #f0f7f3; margin: 0 0 18px; border-radius: 14px;
+}
+.batchInfo { flex: 1; min-width: 0; }
+#batchName { font-size: 16px; color: var(--pine); }
+#batchState, #batchStats { font-size: 13px; margin-top: 3px; }
+#batchStats { color: var(--pine); }
+#batchProgress { margin: 10px 0 7px; background: #d7e8df; }
+#batchTrack { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#bulk .buttons { flex-wrap: wrap; gap: 9px; }
+#bulk .secondary { background: white; }
+#batchWarning { background: #fff5df; padding: 12px; border-radius: 9px; color: #815018; }
+#batchDialog { width: min(460px, 93vw); }
+#batchDialog .buttons { flex-wrap: wrap; }
+@media(max-width:720px) {
+  #bulk { display: block; padding: 13px 15px; }
+  #bulk .buttons { justify-content: flex-start; margin-top: 10px; }
+  #bulk button { min-height: 38px; }
+  body.inspecting #bulk:not(.active) { display: none; }
+  body.inspecting #bulk.active { margin-top: 12px; }
+}

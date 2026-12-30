@@ -138,6 +138,8 @@ def _rewrite(route, raw, withdrawn=None):
         keys = target.split('.')
         for row in _rows(root, keys):
             changed |= _record(row, keys[-1])
+            if withdrawn and route=='song' and isinstance(row.get('albumId'),str):
+                albums.append((row['albumId'],row))
             if (withdrawn and route in _REST and str(row.get('coverArt','')).startswith('al-')
                     and keys[-1] in ('album', 'song', 'entry')):
                 key = row.get('id') if keys[-1]=='album' else row.get('albumId')
@@ -146,7 +148,10 @@ def _rewrite(route, raw, withdrawn=None):
     if albums:
         covered = covered_albums({key for key, _ in albums})
         for key, row in albums:
-            if key not in covered:
+            if route == 'song' and key in covered and not row.get('hasCoverArt'):
+                row['sunrainCoverArt'] = 'al-' + key
+                changed = True
+            elif route != 'song' and key not in covered:
                 row.pop('coverArt', None)
                 changed = True
     if changed:

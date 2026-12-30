@@ -1,6 +1,6 @@
-# Sunrain 音乐 v0.4.1
+# Sunrain 音乐 v0.4.2
 
-自托管音乐库，网页与 Android 共用播放账号。v0.4.1 提供新版播放器和[曲目审核工作台](LIBRARY_REVIEW.md)。系统先检查标签，再对通过审核的录音去重、发布。短乱码和网址广告也进入审核。首页优先推荐有本地封面的专辑，缺图时使用自带插画。默认只读接入原曲库，标签修改保存到独立副本。管理员也可启用原文件写回。
+自托管音乐库，网页与 Android 共用播放账号。首页按歌名列出歌曲，支持按音乐类型筛选。点歌即播放并打开歌词页。管理员可在[曲目审核工作台](LIBRARY_REVIEW.md)批量识别待审曲目。系统先检查标签，再对通过审核的录音去重、发布。默认只读接入原曲库，标签修改保存到独立副本。管理员也可启用原文件写回。
 
 **简体中文 / English**　登录页和播放器顶栏可以切换界面语言。网页和安卓分别记住各自的选择。切换语言不会修改歌曲名、歌手、歌词或文件路径。
 
@@ -8,9 +8,14 @@ Self-hosted music player and library manager. Choose English on the login screen
 
 ## 听歌与管理
 
-打开服务器根地址即可进入 `/app/listen.html`。登录后可浏览精选专辑、点歌、搜索、收藏和查看歌单。点击底部曲名查看版本、专辑歌手、作曲及已有歌词。同步歌词可点选跳转。播放队列仅保存在当前页面。
+打开服务器根地址进入 `/app/listen.html`，登录后从「全部歌曲」开始听歌。
 
-管理员登录后可以从播放器进入以下页面。普通账号没有管理菜单，直接打开管理页会返回播放器。管理页面和操作接口均由服务端核验权限。
+- **找歌**　选「类型」后可继续搜索、排序或翻页。分类参考已有标签、版本标记、专辑和目录名。分类可能有误，线索不足的曲目留在「未分类」。分类只用于浏览，不移动文件。专辑作为曲目信息展示。
+- **播放**　点歌曲打开全屏播放页，查看歌手、专辑、版本、作曲和歌词。收起后点底部曲名可重新打开。播放队列只保留在当前页面。
+- **校时**　点同步歌词可跳到对应位置。歌词整体过快或过慢时，每次可前后调整 0.5 秒，最多 30 秒。点偏移数值归零。网页按歌曲保存在当前浏览器中，不修改原文件。纯文本歌词不自动滚动。
+- **处理错配**　服务器核对歌词中已有的歌名、歌手及同步时间轴。缺少署名的歌词仍可能错配。点「歌词不对」并确认后，当前版本的歌词将被隐藏，原文件保留。普通账号只影响本人，**管理员会影响全库听众**。此操作不会自动下载替代版本。
+
+管理员在播放器中打开「管理」，以下页面在同一标签页内显示。音乐继续播放，点「返回听歌」即可回到原队列。普通账号没有管理菜单，直接打开管理页会返回播放器。管理页面和操作接口均由服务端核验权限。
 
 | 入口 | 路径 | 用途 |
 | --- | --- | --- |
@@ -18,9 +23,9 @@ Self-hosted music player and library manager. Choose English on the login screen
 | 刮削整理 | `/app/#/studio` | 编辑已发布曲目、预览和执行批量整理。关闭页面后后台任务仍会继续 |
 | 账号审核 | `/app/accounts.html` | 批准或拒绝申请，进入用户管理 |
 
-首次扫描时，曲名和歌手有效、关键署名无乱码的曲目可自动通过。已记录的文件发生外部版本变化后需重新审核。手工补录保存后回到待审核，管理员确认后才发布。待审核和手工补录均不计入批量任务。详见[审核规则与操作](LIBRARY_REVIEW.md)。
+首次扫描时，曲名和歌手有效、关键署名无乱码的曲目可自动通过。已记录的文件发生外部版本变化后需重新审核。「刮削整理」只处理已发布曲目。启用原文件写回后，可在「曲目审核」单独启动「批量识别待审」。任务跳过乱码、手工补录和已保存的补录草稿。详见[审核规则与操作](LIBRARY_REVIEW.md)。
 
-Sign in at `/app/listen.html`. Only administrators can review tracks at `/app/review.html`, edit published tracks at `/app/#/studio` or manage requests at `/app/accounts.html`.
+Sign in at `/app/listen.html`. Filter songs by genre and select a song to open the lyrics view. Timing corrections are stored per song in your browser. Reporting incorrect lyrics hides that revision for your account, or for everyone if you are an administrator. Admin tools open inside the player tab. Automatic review requires original file edits and a separate confirmation.
 
 ## 申请和管理账号
 
@@ -50,7 +55,7 @@ Listeners can request an account by username at `/app/listen.html#register`. Adm
 适用 Linux x86-64。需要 Docker Compose v2。音乐管理服务和 Navidrome 后端通过项目私有网络连接。只向宿主机发布网页端口。拉取命令如下。
 
 ```sh
-docker pull ghcr.io/billconan2017/sunrain-music:0.4.1
+docker pull ghcr.io/billconan2017/sunrain-music:0.4.2
 ```
 
 私有包需先用有读取权限的 GitHub 账号在本机登录 ghcr.io。请勿把凭据写入配置、Git 或命令历史。也可以在仓库根目录使用 `docker compose build music` 从源码构建。
@@ -68,15 +73,16 @@ sh first-admin.sh
 
 登录 [本机播放器](http://127.0.0.1:4534/)，等待首次扫描和本地指纹比对结束。进入「曲目审核」处理问题曲目，再到「刮削整理」预览缺项，按需选择「批量执行」。副本会额外占用磁盘空间，已导入的项目在后续副本批次中跳过。在线匹配或补全会向第三方发送必要的曲名、歌手、专辑或时长等查询数据，不上传音频。外部服务可能没有匹配结果。
 
-## 已有部署升级到 v0.4.1
+## 已有部署升级到 v0.4.2
 
 1. 等待当前批次结束，备份 `.env`、`compose.yaml`、`playback` 和 `studio`。保留已有账号和审核数据，无需再次建管理员。
-2. 对照 v0.4.1 的 `compose.yaml` 合并配置，保留现有输入目录、用户权限及写回设置。在 `services.music.volumes` 增加 `./playback:/player-index:ro` 供只读核对旧链接。如果自定义了播放数据目录，左侧路径应与 `player` 挂到 `/data` 的目录相同。不要将此挂载改成可写。
-3. 在 `.env` 中设置 `SUNRAIN_VERSION=0.4.1`，然后在项目目录执行以下命令。
+2. 对照 v0.4.2 的 `compose.yaml` 合并配置，保留现有输入目录、用户权限及写回设置。确认 `services.music.volumes` 中有一条 `./playback:/player-index:ro`，用于核对旧链接、分类和歌词。若自定义了播放数据目录，左侧路径应与 `player` 挂到 `/data` 的目录相同。不要将此挂载改成可写。
+3. 在 `.env` 中设置 `SUNRAIN_VERSION=0.4.2`，然后在项目目录执行以下命令。
 
 ```sh
 docker compose config -q
 docker compose pull music
+docker compose stop music
 docker compose up -d --no-build music
 ```
 
@@ -95,15 +101,15 @@ docker compose up -d --no-build music
 
 **Optional original file edits.** Back up the source library first. Set `SUNRAIN_INPLACE=true` in `.env` and change only the three `/source/` mounts under `services.music.volumes` to `:rw`. Keep the player’s source mounts read-only. Recreate the music service and refresh the editor. Preview before confirming edits. Allow the largest eligible file size plus 128 MB on the source drive. Canceling a batch does not roll back completed file replacements.
 
-## Android 0.3.0
+## Android 0.3.1
 
-从独立的 [Android 0.3.0 发布页](https://github.com/billconan2017/sunrain-music/releases/tag/android-v0.3.0) 下载公开版 APK。支持 Android 8.0 及以上，公开版不预填服务器地址。填写带协议和端口的服务器根地址，例如 `https://music.example.org`，用网页账号登录。需要新账号时先在网页申请。
+从独立的 [Android 0.3.1 发布页](https://github.com/billconan2017/sunrain-music/releases/tag/android-v0.3.1) 下载公开版 APK。支持 Android 8.0 及以上，公开版不预填服务器地址。填写带协议和端口的服务器根地址，例如 `https://music.example.org`，用网页账号登录。需要新账号时先在网页申请。
 
-全屏播放时点歌名查看署名，点封面查看歌词。横屏支持安卓车机。Android Auto 浏览默认关闭，可在更多菜单中单独授权，尚未通过实车或车载模拟器验收。管理操作需用浏览器独立登录。详见 [Android 使用和构建说明](android/BUILD.md)。
+从搜索框左侧选择音乐类型。手机点歌默认打开全屏歌词，系统识别为车机模式时默认显示封面。点歌名可查看署名。安卓歌词校时仅对当前播放生效，切歌后归零。若旧会话缺少类型或反馈入口，请重新登录。Android Auto 浏览默认关闭，可在更多菜单中单独授权，尚未通过实车或车载模拟器验收。管理操作需用浏览器独立登录。详见 [Android 使用和构建说明](android/BUILD.md)。
 
-服务器镜像不含 APK。如需提供站内下载，将公开版安装包放到 `studio/Sunrain-Music-0.3.0.apk`。任何人都可通过 `/android` 下载。若缺少 0.3.0，服务依次尝试同目录中的 0.2.1、0.2.0 安装包。请勿放入预填私人地址的自用版。
+服务器镜像不含 APK。如需提供站内下载，将公开版安装包放到 `studio/Sunrain-Music-0.3.1.apk`。任何人都可通过 `/android` 下载。若缺少 0.3.1，服务依次尝试同目录中的 0.3.0、0.2.1、0.2.0 安装包。请勿放入预填私人地址的自用版。
 
-The standalone [Android 0.3.0 APK](https://github.com/billconan2017/sunrain-music/releases/tag/android-v0.3.0) has no preset server address. Enter your server’s root URL and sign in with your web account.
+The standalone [Android 0.3.1 APK](https://github.com/billconan2017/sunrain-music/releases/tag/android-v0.3.1) has no preset server address. Enter your server’s root URL and sign in with your web account.
 
 ## 开源项目与改动
 

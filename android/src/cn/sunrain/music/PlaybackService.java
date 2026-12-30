@@ -48,6 +48,8 @@ public final class PlaybackService extends Service {
             .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService images = Executors.newFixedThreadPool(2);
+    private final ExecutorService bookmarks = Executors.newSingleThreadExecutor();
+    private long savedAt;
     private final BroadcastReceiver unplugged = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent intent) { pause(); }
     };
@@ -189,9 +191,18 @@ public final class PlaybackService extends Service {
         index=position;
         select();
     }
-    private void select() {
+    void continueFrom(Item song,int ms) {
+        if (library==null || current!=null) return;
+        queue=Collections.singletonList(song);
+        index=0;
+        select(ms);
+    }
+    private void select() { select(0); }
+    private void select(int at) {
         current = queue.get(index);
-        attempts=resumePoint=0;
+        attempts=0;
+        resumePoint=at;
+        savedAt=0;
         artwork = null;
         int ticket = ++revision;
         Item item = current;
@@ -246,6 +257,7 @@ public final class PlaybackService extends Service {
                 else {
                     releasePlayer();
                     resumePoint=0;
+                    remember(null);
                     pause();
                 }
             });
@@ -287,6 +299,7 @@ public final class PlaybackService extends Service {
         @Override public void run() {
             if (!playing || !ready) return;
             resumePoint=position();
+            if (savedAt==0 || SystemClock.elapsedRealtime()-savedAt>=15000) savePosition();
             if (SystemClock.elapsedRealtime()-stableSince>=30000) attempts=0;
             main.postDelayed(this,1000);
         }
@@ -355,7 +368,20 @@ public final class PlaybackService extends Service {
         }
         publish();
     }
+    private void remember(Library.Bookmark mark) {
+        Library owner=library;
+        if (owner==null) return;
+        owner.bookmark=mark;
+        savedAt=SystemClock.elapsedRealtime();
+        if (owner.storageId!=null) bookmarks.execute(() -> Vault.remember(this,owner,mark));
+    }
+    private void savePosition() {
+        if (current==null || !ready || waitingToSeek) return;
+        int pos=position();
+        if (pos>0) remember(new Library.Bookmark(current.id,current.title,converted?0:pos));
+    }
     private void pause() {
+        savePosition();
         wantPlay = resumeAfterFocus = false;
         cancelRecovery();
         if (playing && player != null) {
@@ -395,6 +421,7 @@ public final class PlaybackService extends Service {
         }
     }
     void end() {
+        savePosition();
         revision++;
         releasePlayer();
         wantPlay = resumeAfterFocus = false;
@@ -417,6 +444,7 @@ public final class PlaybackService extends Service {
         unregisterReceiver(unplugged);
         session.release();
         images.shutdownNow();
+        bookmarks.shutdown();
         super.onDestroy();
     }
 }

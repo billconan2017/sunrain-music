@@ -196,22 +196,94 @@ const items = (value) => (Array.isArray(value) ? value : [])
 const count = (n, max = 500) =>
   Math.max(1, Math.min(max, Math.trunc(Number(n)) || 1))
 
-export async function albums(type = 'random', size = 16, offset = 0) {
-  const result = await request('getAlbumList2', {
-    type,
-    size: count(size),
-    offset: Math.max(0, Math.trunc(Number(offset)) || 0),
+// Native Navidrome list API: apply filtering and ordering to the whole library,
+// then read a single page. The proxy may omit recently withdrawn songs.
+export async function songPage({
+  offset = 0,
+  limit = 60,
+  query = '',
+  sort = 'title',
+  order = 'ASC',
+  starred = false,
+  genre = '',
+  signal,
+}) {
+  const search = new URLSearchParams({
+    _start: offset,
+    _end: offset + limit,
+    _order: order,
+    _sort: sort,
+    missing: 'false',
+    ...(query && { title: query }),
+    ...(starred && { starred: 'true' }),
+    ...(genre && { sunrainGenre: genre }),
   })
-  return items(result.albumList2?.album)
+  const { data: rows, response } = await authenticated(
+    '/api/song?' + search,
+    signal,
+  )
+  if (!Array.isArray(rows)) throw failure(500)
+  const total = Number.parseInt(response.headers.get('X-Total-Count'), 10)
+  return {
+    total: Number.isFinite(total) ? total : null,
+    tracks: rows
+      .filter((row) => row?.id && !row.missing)
+      .map((row) => ({
+        ...row,
+        coverArt:
+          row.sunrainCoverArt || (row.hasCoverArt ? 'mf-' + row.id : ''),
+        samplingRate: row.samplingRate || row.sampleRate,
+      })),
+  }
 }
 
-export async function album(id) {
-  const album = (await request('getAlbum', { id })).album
-  return items(album?.song).map((song) => ({
-    ...song,
-    albumVersion: song.albumVersion || album.version,
-    albumArtist: song.albumArtist || album.displayArtist || album.artist,
-  }))
+async function authenticated(path, signal, body) {
+  const token = localStorage.getItem('token')
+  const user = localStorage.getItem('userId')
+  if (!credentials() || !token || !user) throw failure(401)
+  const started = generation
+  const response = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    body: body ? JSON.stringify(body) : undefined,
+    cache: 'no-store',
+    mode: 'same-origin',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+    signal,
+    headers: {
+      Accept: 'application/json',
+      'X-ND-Authorization': 'Bearer ' + token,
+      ...(body && { 'Content-Type': 'application/json' }),
+    },
+  })
+  const active = () =>
+    started === generation && user === localStorage.getItem('userId')
+  if (!active()) throw failure(409)
+  if (!response.ok) {
+    if (response.status === 401 && token !== localStorage.getItem('token'))
+      throw failure(409)
+    throw failure(response.status)
+  }
+  const data = response.status === 204 ? null : await response.json()
+  if (!active()) throw failure(409)
+  const refreshed = response.headers.get('X-ND-Authorization')
+  if (refreshed && token === localStorage.getItem('token'))
+    localStorage.setItem('token', refreshed.replace(/^Bearer /i, ''))
+  return { data, response }
+}
+export async function genres() {
+  const { data } = await authenticated(
+    '/studio/api/genres',
+    AbortSignal.timeout(25000),
+  )
+  return items(data?.genres).filter((g) => g?.id && g.name)
+}
+export async function reportLyrics(id) {
+  return authenticated(
+    '/studio/api/lyrics/report',
+    AbortSignal.timeout(25000),
+    { id },
+  )
 }
 
 export async function song(id) {
@@ -230,29 +302,6 @@ export async function random(size = 20) {
   return items(
     (await request('getRandomSongs', { size: count(size) })).randomSongs?.song,
   )
-}
-
-export async function favorites() {
-  return items((await request('getStarred2')).starred2?.song)
-}
-
-export async function search(q) {
-  return (await searchLibrary(q)).songs
-}
-
-export async function searchLibrary(q) {
-  const query = String(q ?? '').trim()
-  if (!query) return { songs: [], albums: [] }
-  const result = await request('search3', {
-    query,
-    artistCount: 0,
-    albumCount: 12,
-    songCount: 100,
-  })
-  return {
-    songs: items(result.searchResult3?.song),
-    albums: items(result.searchResult3?.album),
-  }
 }
 
 export async function star(id, liked) {
