@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""File index and copy-only import. The original mounts are read-only."""
+"""File index and copy-only imports, with explicit opt-in for verified source edits."""
 import time
 import json
 import os
@@ -13,6 +13,7 @@ from pathlib import Path
 
 from mutagen import MutagenError
 import tagcore
+import inplace
 
 
 def segment(text, fallback):
@@ -36,7 +37,13 @@ from musictext import repair
 class Library:
     identity=staticmethod(identity)
     def __init__(self, roots, out):
+        self.inplace = os.environ.get('SUNRAIN_INPLACE') == 'true'
         self.roots = {k:p.resolve(strict=True) for k,p in roots.items()}
+        if self.inplace:
+            for key, root in self.roots.items():
+                if (root != roots[key].absolute() or
+                        any(root.is_relative_to(other) for label, other in self.roots.items() if label != key)):
+                    raise RuntimeError('原位写入要求独立、无链接的源目录')
         self.out = out.resolve(strict=True)
         self.imports = self.out / 'imports'
         # An optional, externally prepared view. Never create it or register
@@ -72,6 +79,8 @@ class Library:
         self.artists={}
         self.alternates={}
         self.db.execute('CREATE TABLE IF NOT EXISTS saved_metadata (id TEXT PRIMARY KEY, payload TEXT NOT NULL)')
+        if self.inplace:
+            self.db.execute('CREATE TABLE IF NOT EXISTS batch_writes (id TEXT PRIMARY KEY, job TEXT NOT NULL)')
         self.last=0
         self.scanlock=threading.Lock()
 
@@ -165,9 +174,10 @@ class Library:
 
     def _show(self,key,names=None):
         item,src,_=self.items[key]
-        imported = self._imported(key)
-        overlay = self._overlay(key, imported, names)
-        src = overlay[0] if overlay else imported or src
+        if not self.inplace:
+            imported = self._imported(key)
+            overlay = self._overlay(key, imported, names)
+            src = overlay[0] if overlay else imported or src
         label,suffix=item['path'].split('/',1)
         rel=Path('原曲库' if label=='已刮削' else label)/suffix
         if item.get('extension')=='.wma':rel=rel.with_suffix('.wma')
@@ -207,7 +217,7 @@ class Library:
             self.dedup_pending=len(pending)
             self.db.execute('DELETE FROM merge')
             self.db.executemany('INSERT INTO merge VALUES (?,?)',hidden.items())
-            names = self._overlay_names()
+            names = set() if self.inplace else self._overlay_names()
             active={self._show(k,names) for k in visible}
             for item,src,root in visible.values():
                 for side in item.get('_adjacent',[]):
@@ -249,14 +259,23 @@ class Library:
             self.indexing=False
             self.scanlock.release()
 
-    def listing(self):
+    def listing(self, batch_id=None):
         with self.lock:
             done={i:self.imports/dest for i,dest in self.db.execute('SELECT id,dest FROM copies') if (self.imports/dest).is_file()}
-            overrides=dict(self.db.execute('SELECT id,payload FROM saved_metadata'))
+            overrides={} if self.inplace else dict(self.db.execute('SELECT id,payload FROM saved_metadata'))
+            finished = set()
+            if self.inplace and batch_id:
+                finished = {k for k, in self.db.execute('SELECT id FROM batch_writes WHERE job=?', (batch_id,))}
             names = self._overlay_names()
             rows=[]
             for k,(item,_,_) in self.items.items():
                 row=hints({key:v for key,v in item.items() if not key.startswith('_')})
+                if self.inplace:
+                    row['imported'] = k in finished
+                    if k in done or k + item['extension'] in names:
+                        row['readonly'] = True
+                    rows.append(row)
+                    continue
                 row['imported']=k in done
                 if row['imported'] and k in overrides:
                     row.update(json.loads(overrides[k]))
@@ -266,7 +285,7 @@ class Library:
                 if overlay:
                     row = hints(self._curated(row, overlay[1]))
                 rows.append(row)
-            return dict(tracks=rows,errors=self.errors,indexing=self.indexing,
+            return dict(tracks=rows,errors=self.errors,indexing=self.indexing,inplace=self.inplace,
                         duplicates=self.duplicates,originals=self.originals,dedupPending=self.dedup_pending)
 
     def resolve(self,k,fields,cover,lyrics,tags):
@@ -322,12 +341,63 @@ class Library:
     def lookup(self,key):
         with self.lock:
             info,src = self._source(key)
+            if self.inplace:
+                return info, src
             overlay = self._overlay(key, self._imported(key))
             if overlay:
                 return self._curated(info, overlay[1]), overlay[0]
             return info,src
 
-    def copy(self,key,fields,art=None,lyrics=None):
+    def _write_original(self, key, fields, art, lyrics, batch_id):
+        # Match refresh's lock order. Never publish a stale scan over a fresh edit.
+        with self.scanlock, self.lock, self.db:
+            info, src = self._source(key)
+            root = self.items[key][2]
+            if self.indexing or self.dedup_pending:
+                raise ValueError('请等待曲库扫描和声音比对完成')
+            overlay = self.tag_view / (key + src.suffix.lower())
+            if self._imported(key) or overlay.exists() or overlay.is_symlink() or self.tag_view.is_symlink():
+                raise ValueError('仍有整理副本，请先完成迁移')
+            if not any(str(fields.get(f) or '').strip() and str(fields[f]).strip() != info.get(f)
+                       for f in tagcore.SCHEMA) and not art and not lyrics:
+                return None
+            with inplace.stage(src, root, info, fields, art, lyrics) as (tags, saved):
+                new_key = identity(info['path'], saved)
+                # Pre-seed only the exact staged identity. If interrupted before
+                # rename, the original ID remains live and is retried on resume.
+                fp = audio_db(self.cache/'fp.db')
+                try:
+                    with fp:
+                        for table, column in (('chroma', 'fp'), ('content_hash', 'digest'), ('entire_song', 'fp')):
+                            if fp.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                                fp.execute(f'INSERT OR REPLACE INTO {table} SELECT ?,{column} FROM {table} WHERE id=?',
+                                           (new_key, key))
+                finally:
+                    fp.close()
+                if batch_id:
+                    self.db.execute('INSERT OR REPLACE INTO batch_writes VALUES(?, ?)', (new_key, batch_id))
+                    self.db.commit()
+            updated = dict(info, **tags, id=new_key, bytes=saved.st_size)
+            for field in ('cover', 'lyrics'):
+                updated[field] = info[field] or tags[field]
+            for field in ('title', 'artist'):
+                if tags[field]:
+                    updated.pop('predicted' + field.capitalize(), None)
+            del self.items[key]
+            self.items[new_key] = (updated, src, root)
+            if key in self.alternates:
+                self.alternates[new_key] = self.alternates.pop(key)
+            old_album = album_key(info)
+            if self.artists.get(old_album) == src:
+                del self.artists[old_album]
+            if updated['cover'] and album_key(updated):
+                self.artists.setdefault(album_key(updated), src)
+            self.db.execute('UPDATE merge SET winner=? WHERE winner=?', (new_key, key))
+            return info['path']
+
+    def copy(self,key,fields,art=None,lyrics=None,*,batch_id=None):
+        if self.inplace:
+            return self._write_original(key, fields, art, lyrics, batch_id)
         with self.lock, self.db:
             info,src = self.lookup(key)
             if info.get('readonly'):raise ValueError('此格式仅支持播放')

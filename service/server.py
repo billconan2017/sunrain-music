@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Single LAN endpoint. Music writes go only to a separate private staging library."""
+"""Single LAN endpoint for music playback, curation and account requests."""
 import asyncio
 import json
 import contextlib
 import re
+import sqlite3
 import time
 from pathlib import Path
 
 from aiohttp import web, ClientSession, ClientTimeout, ClientError, DummyCookieJar
 from yarl import URL
+from accounts import Registrations, RegistrationError
 from library import Library
 from batch import Batch
 from indexer import ROOTS
@@ -29,10 +31,10 @@ def failed(status, message):
     return web.json_response({'error':message, 'message':message}, status=status, headers=NO_STORE)
 
 
-async def studio(req):
-    global last_load
+async def admin_headers(req):
+    """Check the live user role using Navidrome's admin-only library endpoint."""
     token = req.headers.get(BEARER, '')
-    if not token.startswith('Bearer ') or len(token)>6000:
+    if not token.startswith('Bearer ') or not token[7:].strip() or len(token)>6000:
         return failed(401,'请先登录')
     if req.headers.get('Sec-Fetch-Site') == 'cross-site':
         return failed(403,'请从本机音乐管理页面打开')
@@ -42,13 +44,45 @@ async def studio(req):
             if resp.status == 401:
                 return failed(401,'登录已过期')
             if resp.status != 200 or not isinstance(await resp.json(),list):
-                return failed(403,'仅管理员可整理歌曲')
+                return failed(403,'此操作仅限管理员')
             headers = dict(NO_STORE)
             if resp.headers.get(BEARER):
                 headers[BEARER] = resp.headers[BEARER]
     except (ClientError, TimeoutError, ValueError) as exc:
         print('Admin check:',type(exc).__name__,flush=True)
         return failed(503,'播放端尚未就绪，请稍后刷新')
+    return headers
+
+
+async def registrations(req):
+    public = req.match_info.route.name == 'register'
+    headers = NO_STORE if public else await admin_headers(req)
+    if isinstance(headers, web.Response):
+        return headers
+    queue = req.app['registrations']
+    try:
+        if public:
+            data = await queue.submit(req)
+            return web.json_response(data, status=202, headers=headers)
+        data = await queue.review(req, BACKEND, BEARER)
+        return web.json_response(data, headers=headers)
+    except RegistrationError as exc:
+        return failed(exc.status, str(exc))
+    except (OSError, sqlite3.Error):
+        return failed(503, '申请记录读写失败，请核对用户列表和存储状态')
+
+
+def registration_routes(app):
+    app.router.add_post('/studio/api/register', registrations, name='register')
+    app.router.add_get('/studio/api/registrations', registrations, allow_head=False)
+    app.router.add_post(r'/studio/api/registrations/{id:[0-9]+}/{action:approve|reject}', registrations)
+
+
+async def studio(req):
+    global last_load
+    headers = await admin_headers(req)
+    if isinstance(headers, web.Response):
+        return headers
     lib=req.app['lib']
     key=req.match_info.get('key')
     run=asyncio.to_thread
@@ -62,7 +96,10 @@ async def studio(req):
             elif req.content_type!='application/json':
                 return failed(415,'需要 JSON')
             else:
-                data=job.start(await req.json())
+                options=await req.json()
+                if not isinstance(options,dict) or options.get('inplace',False) is not lib.inplace:
+                    return failed(409,'整理方式已变化，请刷新页面再确认')
+                data=job.start(options)
         elif not key:
             if not job.busy() and not lib.indexing and time.monotonic()-lib.last>75:
                 req.app['refresh'].set()
@@ -77,13 +114,15 @@ async def studio(req):
             if req.content_type!='application/json':
                 return failed(415,'请使用 JSON 提交')
             body=await req.json()
+            if not isinstance(body,dict) or body.get('inplace',False) is not lib.inplace:
+                return failed(409,'整理方式已变化，请刷新页面再确认')
             fields=body.get('fields') if isinstance(body,dict) else None
             if not isinstance(fields,dict) or not set(fields).issubset({'artist','album','title','track','albumArtist','year'}):
                 return failed(400,'标签格式不正确')
             if any(not isinstance(val,str) or len(val)>512 for val in fields.values()):
                 return failed(400,'标签长度或格式无效')
             if job.busy() or lib.dedup_pending or lib.indexing:
-                return failed(409,'正在检查曲库或运行批量任务，请稍后导入')
+                return failed(409,'正在检查曲库或运行批量任务，请稍后保存' if lib.inplace else '正在检查曲库或运行批量任务，请稍后导入')
             art=lyr=None
             extra=''
             if body.get('cover') is True or body.get('lyrics') is True:
@@ -94,7 +133,11 @@ async def studio(req):
                 if art:extra+=' 已补封面。'
                 if lyr:extra+=' 已补歌词。'
             result=await run(lib.copy,key,fields,art,lyr)
-            data={'path':result,'message':'已保存副本，扫描后播放器只展示整理后的版本。'+extra}
+            if getattr(lib, 'inplace', False) and result is None:
+                data = {'path': '', 'message': '标签没有变化，原文件保持不变'}
+            else:
+                message = '已更新原曲标签，扫描后即可显示。' if getattr(lib, 'inplace', False) else '已保存副本，扫描后播放器只展示整理后的版本。'
+                data = {'path': result, 'message': message + extra}
         return web.json_response(data,headers=headers)
     except KeyError:
         return failed(404,'曲目不存在，请刷新列表')
@@ -103,7 +146,7 @@ async def studio(req):
     except ValueError as error:
         return failed(400,str(error)[:120])
     except OSError:
-        return failed(500,'文件无法读写，请确认测试目录和磁盘空间')
+        return failed(500,'文件无法读写，请确认原曲目录权限和磁盘空间' if lib.inplace else '文件无法读写，请确认测试目录和磁盘空间')
     except Exception as exc:
         print('Studio error:',type(exc).__name__,flush=True)
         return failed(500,'本次操作未完成，请检查文件格式')
@@ -197,6 +240,7 @@ async def index_loop(app):
 
 async def lifetime(app):
     app['lib']=Library(ROOTS,Path('/store'))
+    app['registrations']=Registrations(Path('/store'))
     app['batch']=Batch(app['lib'])
     app['refresh']=asyncio.Event()
     async with ClientSession(cookie_jar=DummyCookieJar(),auto_decompress=False,trust_env=False,
@@ -221,6 +265,7 @@ if __name__=='__main__':
     app=web.Application(middlewares=[handle_failure],client_max_size=1024*1024)
     app.cleanup_ctx.append(lifetime)
     app.router.add_get('/studio/health',health)
+    registration_routes(app)
     app.router.add_get('/studio/api/batch',studio,allow_head=False)
     app.router.add_post('/studio/api/batch',studio)
     app.router.add_post('/studio/api/batch/cancel',studio)

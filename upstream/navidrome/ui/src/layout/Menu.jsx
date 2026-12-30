@@ -1,9 +1,10 @@
 import React, { useState } from 'react'
 import { useSelector } from 'react-redux'
-import { Divider, makeStyles } from '@material-ui/core'
+import { Divider, ListItemIcon, makeStyles, MenuItem } from '@material-ui/core'
 import clsx from 'clsx'
 import {
   useTranslate,
+  useLocale,
   MenuItemLink,
   getResources,
   usePermissions,
@@ -11,6 +12,7 @@ import {
 import ViewListIcon from '@material-ui/icons/ViewList'
 import AlbumIcon from '@material-ui/icons/Album'
 import LibraryMusicIcon from '@material-ui/icons/LibraryMusic'
+import PersonAddIcon from '@material-ui/icons/PersonAdd'
 import SubMenu from './SubMenu'
 import { humanize, pluralize } from 'inflection'
 import albumLists from '../album/albumLists'
@@ -39,6 +41,10 @@ const useStyles = makeStyles(
       color: theme.palette.text.primary,
       fontWeight: 'bold',
     },
+    accounts: {
+      color: theme.palette.text.secondary,
+      '& .MuiListItemIcon-root': { minWidth: theme.spacing(5) },
+    },
   }),
   { name: 'SunrainMenu' },
 )
@@ -58,6 +64,9 @@ const translatedResourceName = (resource, translate) =>
 const Menu = ({ dense = false }) => {
   const open = useSelector((state) => state.admin.ui.sidebarOpen)
   const translate = useTranslate()
+  const requestsLabel = useLocale().startsWith('zh')
+    ? '账号审核'
+    : 'Account requests'
   const queue = useSelector((state) => state.player?.queue)
   const classes = useStyles({ addPadding: queue.length > 0 })
   const resources = useSelector(getResources)
@@ -145,6 +154,23 @@ const Menu = ({ dense = false }) => {
           sidebarIsOpen={open}
           dense={dense}
         />
+      )}
+      {permissions === 'admin' && (
+        <MenuItem
+          component="a"
+          href="./accounts.html"
+          target="_blank"
+          rel="noopener noreferrer"
+          title={requestsLabel}
+          aria-label={requestsLabel}
+          dense={dense}
+          className={classes.accounts}
+        >
+          <ListItemIcon>
+            <PersonAddIcon />
+          </ListItemIcon>
+          {open && requestsLabel}
+        </MenuItem>
       )}
       {config.devSidebarPlaylists && open ? (
         <>

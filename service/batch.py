@@ -1,6 +1,7 @@
 """One administrator-controlled job per instance; preflight has no provider requests."""
 import json
 import os
+import secrets
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
@@ -18,22 +19,31 @@ class Batch:
         self.lock=threading.RLock()
         self.stop=threading.Event()
         self.state=empty()
+        self.state['inplace']=self.lib.inplace
         self.file=lib.out/'batch-state.json'
         self.restart=lib.out/'batch-resume.json'
         self.pending=None
         if self.file.is_file():
-            self.state.update(json.loads(self.file.read_text(encoding='utf8')))
+            loaded=json.loads(self.file.read_text(encoding='utf8'))
+            self.state.update(loaded)
+            if loaded.get('inplace', False) is not self.lib.inplace:
+                self.state=empty()
+                self.state['inplace']=self.lib.inplace
+                return
             if self.busy() or (self.state['status']=='cancelled' and self.restart.is_file()):
                 if self.state['status']!='cancelling' and not self.state['dryRun'] and self.restart.is_file():
-                    self.pending=json.loads(self.restart.read_text(encoding='utf8'))
-                self.update(status='cancelled',message='等待曲库就绪后续跑' if self.pending else '服务已重启。重新发起时会跳过已完成的副本。',current='')
+                    saved=json.loads(self.restart.read_text(encoding='utf8'))
+                    # A request to produce copies never authorizes editing originals.
+                    if bool(saved.get('_inplaceJob')) == self.lib.inplace:
+                        self.pending=saved
+                self.update(status='cancelled',message='等待曲库就绪后续跑' if self.pending else '服务已重启，请重新确认整理选项。',current='')
 
     def resume(self):
         with self.lock:
             if self.pending and not self.lib.indexing and not self.lib.dedup_pending:
                 options=self.pending
                 self.pending=None
-                self.start(options)
+                self.start(options, resume_id=options.get('_inplaceJob'))
 
     def busy(self):
         with self.lock:return self.state['status'] in ('indexing','running','cancelling')
@@ -50,7 +60,7 @@ class Batch:
                 os.replace(tmp,self.file)
             return dict(self.state)
 
-    def start(self,options):
+    def start(self,options,*,resume_id=None):
         if not isinstance(options,dict) or options.get('scope') not in ('全部',*self.lib.roots):
             raise ValueError('请选择曲库')
         for flag in ('tags','cover','lyrics','onlyMissing','dryRun'):
@@ -62,12 +72,18 @@ class Batch:
                 raise ValueError('正在进行曲库扫描或声音比对，请完成后再执行。')
             self.pending=None
             self.stop.clear()
+            options=dict(options)
+            options.pop('_inplaceJob',None)
             if not options['dryRun']:
+                if self.lib.inplace:
+                    options['_inplaceJob']=resume_id or secrets.token_hex(16)
+                    with self.lib.lock, self.lib.db:
+                        self.lib.db.execute('DELETE FROM batch_writes WHERE job<>?', (options['_inplaceJob'],))
                 tmp=self.restart.with_suffix('.tmp')
                 tmp.write_text(json.dumps(options),encoding='utf8')
                 os.replace(tmp,self.restart)
             self.state=empty()
-            state=self.update(status='indexing',scope=options['scope'],dryRun=options['dryRun'])
+            state=self.update(status='indexing',scope=options['scope'],dryRun=options['dryRun'],inplace=self.lib.inplace)
             self.thread=threading.Thread(target=self.run,args=(options,),daemon=True,name='music-curation')
             self.thread.start()
             return state
@@ -114,7 +130,8 @@ class Batch:
 
     def run(self,opt):
         try:
-            items=[t for t in self.lib.listing()['tracks'] if opt['scope']=='全部' or t['path'].startswith(opt['scope']+'/')]
+            listing=self.lib.listing(batch_id=opt.get('_inplaceJob')) if self.lib.inplace else self.lib.listing()
+            items=[t for t in listing['tracks'] if opt['scope']=='全部' or t['path'].startswith(opt['scope']+'/')]
             count={k:0 for k in ('processed','skipped','eligible','bytes','errors','imported','covers','lyrics','tags')}
             dry=opt['dryRun']
             self.update(total=len(items),status='running')
@@ -133,39 +150,51 @@ class Batch:
                         continue
                     uncertain=not t.get('title') or not t.get('artist')
                     count['eligible']+=1
-                    count['bytes']+=t['bytes']
+                    if self.lib.inplace:
+                        count['bytes']=max(count['bytes'],t['bytes'])
+                    else:
+                        count['bytes']+=t['bytes']
                     if dry:continue
                     self.update(current=name,save=False)
                     result=future.result()
                     if self.stop.is_set():break
                     fields,cover,lyrics=(result[k] for k in ('fields','cover','lyrics'))
-                    if uncertain and not fields or opt['onlyMissing'] and not (fields or cover or lyrics):
+                    if uncertain and not fields or (opt['onlyMissing'] or self.lib.inplace) and not (fields or cover or lyrics):
                         count['skipped']+=1
                         note('、'.join(result['notes']) or '没有可补充的数据')
                         continue
-                    self.lib.copy(t['id'],fields,cover,lyrics)
+                    if self.lib.inplace:
+                        if not self.lib.copy(t['id'],fields,cover,lyrics,batch_id=opt['_inplaceJob']):
+                            count['skipped']+=1
+                            note('标签没有变化')
+                            continue
+                    else:
+                        self.lib.copy(t['id'],fields,cover,lyrics)
                     count['imported']+=1
                     count['tags']+=bool(fields)
                     count['covers']+=bool(cover)
                     count['lyrics']+=bool(lyrics)
-                    note('已导入 · '+('、'.join(dict.fromkeys(result['sources'].values())) or '原始标签'))
+                    note(('已写回 · ' if self.lib.inplace else '已导入 · ')+('、'.join(dict.fromkeys(result['sources'].values())) or '原始标签'))
                 except FileExistsError:
                     count['skipped']+=1
                     note('同名目标已存在')
                 except Exception as exc:
                     count['errors']+=1
-                    note(str(exc)[:60] if isinstance(exc,ValueError) else '未导入，请检查文件')
+                    note(str(exc)[:60] if isinstance(exc,ValueError) else '未完成，请检查文件')
                     if isinstance(exc,OSError) or count['errors']>=20:
                         raise RuntimeError('写入或读取异常，已停止') from exc
                 finally:
                     count['processed']+=1
                     self.update(**count,notes=notes[-8:],save=(not dry and count['processed']%5==0))
             if self.stop.is_set():
-                self.update(current='',status='cancelled',message='已取消，完成的副本保留。')
+                self.update(current='',status='cancelled',message='已取消，已写回的歌曲保留更改。' if self.lib.inplace else '已取消，完成的副本保留。')
             else:
                 msg='预览完成，未提交查询或写入歌曲。实际命中数取决于来源和版本匹配。' if dry else '已完成。已有版本、同名副本和未匹配项目不会被覆盖。'
+                if self.lib.inplace and not dry:
+                    msg='整理完成。已通过复核的更改写入原文件，未匹配或无变化的项目已跳过。'
                 self.update(status='done',current='',message=msg)
                 self.restart.unlink(missing_ok=True)
         except Exception as exc:
             print('Batch error:',type(exc).__name__,flush=True)
-            self.update(status='failed',current='',message='任务已中止，请检查存储空间和文件状态。原文件未修改。')
+            self.update(status='failed',current='',message='任务已中止，请检查存储空间和文件状态。'+
+                        ('已写回的歌曲保留更改。' if self.lib.inplace else '原文件未修改。'))

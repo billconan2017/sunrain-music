@@ -26,10 +26,21 @@ export const loadTracks = (signal) => request('/tracks', { signal })
 export const findCandidates = (id, signal) =>
   request(`/tracks/${encodeURIComponent(id)}/candidates`, { signal })
 
-export const importTrack = (id, fields, cover = false, lyrics = false) =>
+export const importTrack = (
+  id,
+  fields,
+  cover = false,
+  lyrics = false,
+  inplace = false,
+) =>
   request(`/tracks/${encodeURIComponent(id)}/import`, {
     method: 'POST',
-    body: JSON.stringify({ fields, cover, lyrics }),
+    body: JSON.stringify({
+      fields,
+      cover,
+      lyrics,
+      ...(inplace && { inplace: true }),
+    }),
   })
 
 export const loadBatch = (signal) => request('/batch', { signal })
@@ -74,6 +85,13 @@ export const filters = {
   未导入: (track) => !track.imported && !track.readonly,
   ...missing,
   已导入: (track) => track.imported,
+}
+
+export const originalFilters = {
+  全部: filters.全部,
+  editable: (track) => !track.readonly,
+  ...missing,
+  playOnly: (track) => !!track.readonly,
 }
 
 export function searchTracks(tracks, query) {

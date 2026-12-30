@@ -110,7 +110,7 @@ const useStyles = makeStyles(
   { name: 'SunrainBatch' },
 )
 
-function Report({ job, pending, onCancel }) {
+function Report({ job, pending, onCancel, inplace }) {
   const styles = useStyles()
   const { t, message, note } = useStudioText()
   if (!job || job.status === 'idle') return null
@@ -119,7 +119,7 @@ function Report({ job, pending, onCancel }) {
   const metrics = {
     eligible: job.eligible,
     ...(!job.dryRun && {
-      imported: job.imported,
+      [inplace ? 'updated' : 'imported']: job.imported,
       tagCount: job.tags,
       coverCount: job.covers,
       lyricCount: job.lyrics,
@@ -170,10 +170,21 @@ function Report({ job, pending, onCancel }) {
           </span>
         ))}
         <span>
-          {t(job.dryRun ? 'sourceEstimate' : 'processedSize')}{' '}
+          {t(
+            inplace
+              ? 'largestTrack'
+              : job.dryRun
+                ? 'sourceEstimate'
+                : 'processedSize',
+          )}{' '}
           {formatBytes(job.bytes || 0, 1)}
         </span>
       </Typography>
+      {inplace && job.bytes > 0 && (
+        <Typography variant="body2" color="textSecondary">
+          {t('temporarySpace')}
+        </Typography>
+      )}
       {job.message && (
         <Typography
           variant="body2"
@@ -196,7 +207,7 @@ function Report({ job, pending, onCancel }) {
   )
 }
 
-export default function BatchPanel({ onImported }) {
+export default function BatchPanel({ onImported, inplace }) {
   const styles = useStyles()
   const { t, message } = useStudioText()
   const [options, setOptions] = useState({
@@ -255,7 +266,9 @@ export default function BatchPanel({ onImported }) {
   function start(dryRun) {
     if (locked || empty || (!dryRun && (!confirming || !accepted))) return
     setConfirming(false)
-    submit(() => startBatch({ ...options, dryRun }))
+    submit(() =>
+      startBatch({ ...options, dryRun, ...(inplace && { inplace: true }) }),
+    )
   }
 
   return (
@@ -343,7 +356,7 @@ export default function BatchPanel({ onImported }) {
             </div>
           </div>
           <Typography component="p" variant="caption" color="textSecondary">
-            {t('privacy')} {t('exclusions')}
+            {t('privacy')} {t(inplace ? 'originalExclusions' : 'exclusions')}
           </Typography>
         </>
       )}
@@ -365,6 +378,7 @@ export default function BatchPanel({ onImported }) {
         </Alert>
       )}
       <Report
+        inplace={job?.inplace ?? inplace}
         job={job}
         pending={pending}
         onCancel={() => submit(cancelBatch)}
@@ -377,7 +391,9 @@ export default function BatchPanel({ onImported }) {
         maxWidth="xs"
       >
         <DialogTitle id="batch-confirm">
-          {t('confirmScope', { scope: t(options.scope) })}
+          {t(inplace ? 'confirmOriginals' : 'confirmScope', {
+            scope: t(options.scope),
+          })}
         </DialogTitle>
         <DialogContent dividers>
           <Typography gutterBottom>
@@ -390,11 +406,17 @@ export default function BatchPanel({ onImported }) {
             {options.onlyMissing ? t('missingOnlyInfo') : t('allInfo')}{' '}
             {t('noFilters')} {t('privacy')}
           </Typography>
-          <Typography variant="body2" paragraph>
-            {t('copiesInfo')}
-          </Typography>
+          {inplace ? (
+            <Alert severity="warning">
+              {t('originalBatchInfo')} {t('temporarySpace')}
+            </Alert>
+          ) : (
+            <Typography variant="body2" paragraph>
+              {t('copiesInfo')}
+            </Typography>
+          )}
           <FormControlLabel
-            label={t('consent')}
+            label={t(inplace ? 'originalConsent' : 'consent')}
             control={
               <Checkbox
                 color="primary"
@@ -412,7 +434,7 @@ export default function BatchPanel({ onImported }) {
             disabled={!accepted || locked}
             onClick={() => start(false)}
           >
-            {t('confirm')}
+            {t(inplace ? 'writeOriginals' : 'confirm')}
           </Button>
         </DialogActions>
       </Dialog>

@@ -18,7 +18,7 @@ import {
 } from '@material-ui/core'
 import { Alert } from '@material-ui/lab'
 import SearchIcon from '@material-ui/icons/Search'
-import { formatDuration } from '../utils/formatters'
+import { formatBytes, formatDuration } from '../utils/formatters'
 import { fieldLabels, findCandidates, importTrack, readFields } from './tracks'
 
 const useStyles = makeStyles((theme) => ({
@@ -67,7 +67,7 @@ const useStyles = makeStyles((theme) => ({
   actions: { padding: theme.spacing(2), flexWrap: 'wrap' },
 }))
 
-export default function TrackEditor({ track, onClose, onImported }) {
+export default function TrackEditor({ track, onClose, onImported, inplace }) {
   const styles = useStyles()
   const { t, message } = useStudioText()
   const [fields, setFields] = useState(() => readFields(track))
@@ -76,12 +76,26 @@ export default function TrackEditor({ track, onClose, onImported }) {
   const [candidates, setCandidates] = useState(null)
   const [searching, setSearching] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [accepted, setAccepted] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const predictions = Object.entries({
     title: track.predictedTitle,
     artist: track.predictedArtist,
   }).filter(([key, value]) => value && !track[key]?.trim())
+  const previous = readFields(track)
+  const changes = Object.fromEntries(
+    Object.entries(fields).filter(
+      ([key, value]) => value.trim() && value.trim() !== previous[key],
+    ),
+  )
+  const blocked =
+    saving ||
+    searching ||
+    !!track.readonly ||
+    (inplace
+      ? !accepted || (!cover && !lyrics && !Object.keys(changes).length)
+      : track.imported)
 
   useEffect(() => {
     if (!searching) return
@@ -112,16 +126,23 @@ export default function TrackEditor({ track, onClose, onImported }) {
     setCandidates(null)
   }
 
-  async function saveCopy() {
-    if (saving || track.imported || track.readonly || result) return
+  async function saveTrack() {
+    if (blocked || result) return
     setSaving(true)
     setError('')
     try {
-      const data = await importTrack(track.id, fields, cover, lyrics)
+      const data = await importTrack(
+        track.id,
+        inplace ? changes : fields,
+        cover,
+        lyrics,
+        inplace,
+      )
       setResult(data)
-      onImported()
+      if (!inplace || data.path) onImported()
     } catch (err) {
       setError(err.message)
+      setAccepted(false)
     } finally {
       setSaving(false)
     }
@@ -136,19 +157,32 @@ export default function TrackEditor({ track, onClose, onImported }) {
       aria-labelledby="track-editor-title"
     >
       <DialogTitle id="track-editor-title">
-        {result ? t('importedTitle') : t('editTitle')}
+        {result
+          ? t(
+              inplace
+                ? result.path
+                  ? 'updatedTitle'
+                  : 'unchanged'
+                : 'importedTitle',
+            )
+          : t(inplace ? 'editOriginal' : 'editTitle')}
       </DialogTitle>
       <DialogContent dividers className={styles.content}>
         {result ? (
-          <Alert severity="success">
+          <Alert severity={inplace && !result.path ? 'info' : 'success'}>
             {message(result.message)}
-            <Typography variant="body2">{result.path}</Typography>
+            {result.path && (
+              <Typography variant="body2">{result.path}</Typography>
+            )}
           </Alert>
         ) : (
           <>
             <Typography variant="body2" color="textSecondary">
               {t('original')} · {track.path}
               {track.duration > 0 && ' · ' + formatDuration(track.duration)}
+              {inplace &&
+                track.bytes > 0 &&
+                ' · ' + formatBytes(track.bytes, 1)}
             </Typography>
             {predictions.length > 0 && (
               <div className={styles.local}>
@@ -234,7 +268,9 @@ export default function TrackEditor({ track, onClose, onImported }) {
               </List>
             )}
             <div className={styles.heading}>
-              <Typography variant="subtitle2">{t('fields')}</Typography>
+              <Typography variant="subtitle2">
+                {t(inplace ? 'originalFields' : 'fields')}
+              </Typography>
               <Button
                 size="small"
                 color="primary"
@@ -283,8 +319,21 @@ export default function TrackEditor({ track, onClose, onImported }) {
               label={t('lyrics')}
             />
             <Typography variant="body2" color="textSecondary">
-              {t('saveInfo')} {t('privacy')}
+              {t(inplace ? 'originalSaveInfo' : 'saveInfo')} {t('privacy')}
             </Typography>
+            {inplace && (
+              <FormControlLabel
+                label={t('confirmOriginal')}
+                disabled={saving}
+                control={
+                  <Checkbox
+                    color="primary"
+                    checked={accepted}
+                    onChange={(_, value) => setAccepted(value)}
+                  />
+                }
+              />
+            )}
             {error && <Alert severity="error">{message(error)}</Alert>}
           </>
         )}
@@ -297,10 +346,12 @@ export default function TrackEditor({ track, onClose, onImported }) {
           <Button
             variant="contained"
             color="primary"
-            disabled={saving || searching || track.imported}
-            onClick={saveCopy}
+            disabled={blocked}
+            onClick={saveTrack}
           >
-            {saving ? t('saving') : t('save')}
+            {saving
+              ? t(inplace ? 'writing' : 'saving')
+              : t(inplace ? 'writeOriginal' : 'save')}
           </Button>
         )}
       </DialogActions>

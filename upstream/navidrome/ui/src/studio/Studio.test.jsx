@@ -286,6 +286,126 @@ it('relabels an active batch and its notes without restarting, canceling or relo
   expect(httpClient).toHaveBeenCalledTimes(2)
 })
 
+it('asks before editing original tags and reloads the new file identity so it remains editable', async () => {
+  mockLibrary([copied, { ...source, readonly: true }], { inplace: true })
+  renderStudio()
+  expect(
+    await screen.findByText(/直接修改 MP3 和 FLAC 原文件/),
+  ).toBeInTheDocument()
+  expect(screen.queryByText(/未导入|已导入|副本/)).toBeNull()
+  expect(screen.getByText('仅播放 1')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('可编辑 1'))
+  expect(screen.queryByText('小雨')).toBeNull()
+  fireEvent.click(screen.getByText('晴天'))
+  expect(screen.getByText('编辑原文件标签')).toBeInTheDocument()
+  const save = screen.getByText('写回原文件').closest('button')
+  fireEvent.change(screen.getByLabelText('曲名'), { target: { value: '晴朗' } })
+  fireEvent.change(screen.getByLabelText('专辑'), { target: { value: '' } })
+  expect(save).toBeDisabled()
+  fireEvent.click(screen.getByLabelText('确认修改此原文件'))
+  expect(save).toBeEnabled()
+  httpClient
+    .mockResolvedValueOnce({
+      json: { path: copied.path, message: '已更新原曲标签，扫描后即可显示。' },
+    })
+    .mockResolvedValueOnce({
+      json: {
+        inplace: true,
+        tracks: [{ ...copied, title: '晴朗', id: 'new-id' }],
+      },
+    })
+  fireEvent.click(save)
+  expect(await screen.findByText('已写回原文件')).toBeInTheDocument()
+  expect(JSON.parse(httpClient.mock.calls[2][1].body)).toEqual({
+    fields: { title: '晴朗' },
+    cover: false,
+    lyrics: false,
+    inplace: true,
+  })
+  expect(httpClient.mock.calls[3][0]).toBe('/studio/api/tracks')
+  fireEvent.click(screen.getByText('完成'))
+  fireEvent.click(await screen.findByText('晴朗'))
+  expect(screen.getByLabelText('曲名')).toHaveValue('晴朗')
+  expect(screen.getByLabelText('确认修改此原文件')).not.toBeChecked()
+})
+
+it('shows the largest file, requests explicit batch consent and translates the update report', async () => {
+  const job = {
+    status: 'done',
+    scope: '全部',
+    dryRun: true,
+    eligible: 5,
+    bytes: 2097152,
+  }
+  mockLibrary([source], { inplace: true })
+  renderStudio()
+  await waitFor(() =>
+    expect(screen.getByText('仅预览').closest('button')).toBeEnabled(),
+  )
+  httpClient.mockResolvedValueOnce({ json: job })
+  fireEvent.click(screen.getByText('仅预览'))
+  expect(await screen.findByText(/最大单曲大小.*2 MB/)).toBeInTheDocument()
+  expect(screen.getByText(/128 MB/)).toBeInTheDocument()
+  expect(JSON.parse(httpClient.mock.calls[2][1].body)).toMatchObject({
+    inplace: true,
+    dryRun: true,
+  })
+  fireEvent.click(screen.getByText('批量执行…'))
+  const confirm = screen.getByText('确认批量写回').closest('button')
+  expect(confirm).toBeDisabled()
+  fireEvent.click(screen.getByLabelText('同意在线查询并修改原文件'))
+  httpClient.mockResolvedValueOnce({
+    json: {
+      ...job,
+      dryRun: false,
+      imported: 2,
+      notes: ['小雨 · 已写回 · 本地同一录音、TheAudioDB'],
+    },
+  })
+  fireEvent.click(confirm)
+  await waitFor(() => expect(httpClient).toHaveBeenCalledTimes(5))
+  expect(JSON.parse(httpClient.mock.calls[3][1].body)).toMatchObject({
+    inplace: true,
+    dryRun: false,
+  })
+  expect(screen.getByText('已写回')).toHaveTextContent('已写回 2')
+  fireEvent.click(await screen.findByRole('button', { name: 'English' }))
+  expect(
+    await screen.findByText(/Largest eligible track.*2 MB/),
+  ).toBeInTheDocument()
+  expect(
+    screen.getByText(
+      '小雨 · Updated · Local copy of this recording, TheAudioDB',
+    ),
+  ).toBeInTheDocument()
+  expect(screen.queryByText(/Imported|copies/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '简体中文' }))
+  await screen.findByText('已写回')
+})
+
+it('clears original file confirmation when the server rejects a stale editing mode', async () => {
+  mockLibrary([source], { inplace: true })
+  renderStudio()
+  fireEvent.click(await screen.findByText('小雨'))
+  fireEvent.click(screen.getByLabelText('确认修改此原文件'))
+  const save = screen.getByText('写回原文件').closest('button')
+  expect(save).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('曲名'), {
+    target: { value: '小雨点' },
+  })
+  httpClient.mockRejectedValueOnce({
+    status: 409,
+    body: { error: '整理方式已变化，请刷新页面再确认' },
+  })
+  fireEvent.click(save)
+  expect(
+    await screen.findByText('整理方式已变化，请刷新页面再确认'),
+  ).toBeInTheDocument()
+  expect(screen.getByLabelText('确认修改此原文件')).not.toBeChecked()
+  expect(save).toBeDisabled()
+  expect(httpClient).toHaveBeenCalledTimes(3)
+})
+
 it('retains the original folder identifier when submitting a preview in English', async () => {
   mockLibrary([source])
   renderStudio()

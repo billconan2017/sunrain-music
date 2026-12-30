@@ -11,6 +11,7 @@ import TextField from '@material-ui/core/TextField'
 import { ThemeProvider, makeStyles } from '@material-ui/core/styles'
 import {
   createMuiTheme,
+  useLocale,
   useLogin,
   useNotify,
   useSetLocale,
@@ -92,6 +93,13 @@ const useStyles = makeStyles((theme) => ({
     overflowWrap: 'anywhere',
   },
   actions: { padding: '25px 0 0' },
+  requestAccount: {
+    display: 'block',
+    textAlign: 'center',
+    marginTop: 14,
+    padding: '6px 0',
+    fontWeight: 600,
+  },
   button: {
     minHeight: 48,
     borderRadius: 12,
@@ -156,6 +164,7 @@ const renderInput = ({
 
 const FormLogin = ({ loading, handleSubmit, validate }) => {
   const translate = useTranslate()
+  const locale = useLocale()
   const classes = useStyles()
 
   return (
@@ -207,6 +216,12 @@ const FormLogin = ({ loading, handleSubmit, validate }) => {
                   {translate('ra.auth.sign_in')}
                 </Button>
               </CardActions>
+              <Link
+                className={classes.requestAccount}
+                href="./listen.html#register"
+              >
+                {locale.startsWith('zh') ? '申请账号' : 'Request an account'}
+              </Link>
               <div className={classes.message}>
                 Powered by{' '}
                 <a

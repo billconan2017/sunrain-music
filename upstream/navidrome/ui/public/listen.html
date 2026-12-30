@@ -15,10 +15,11 @@
   </head>
   <body>
     <audio id="sound" preload="metadata"></audio>
-    <dialog id="sign">
+    <dialog id="sign" aria-labelledby="signTitle">
+      <div class="brand"></div>
+      <h1 id="signTitle" data-t="welcome"></h1>
       <form id="signForm">
-        <div class="brand"></div>
-        <h1 data-t="welcome"></h1>
+        <p id="joinSuccess" role="status" hidden data-t="joinSuccess"></p>
         <label data-t="account" for="user"></label
         ><input id="user" autocomplete="username" required maxlength="120" />
         <label data-t="password" for="pass"></label
@@ -30,8 +31,27 @@
         />
         <p id="problem" role="alert"></p>
         <button class="primary" data-t="login"></button>
-        <button type="button" class="switch" data-a="lang"></button>
       </form>
+      <form id="joinForm" hidden>
+        <p class="hint" data-t="joinHint"></p>
+        <label data-t="account" for="requestedUser"></label>
+        <input
+          id="requestedUser"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          maxlength="32"
+          aria-describedby="joinRules joinError"
+          required
+        />
+        <p id="joinRules" class="hint" data-t="joinRules"></p>
+        <p id="joinError" role="alert"></p>
+        <button class="primary" data-t="submitJoin"></button>
+      </form>
+      <div class="signLinks">
+        <button type="button" id="changeForm" data-t="register"></button>
+        <button type="button" class="switch" data-a="lang"></button>
+      </div>
     </dialog>
     <div id="shell" hidden>
       <aside>
@@ -39,6 +59,13 @@
         <nav id="menu"></nav>
         <section id="lists"></section>
         <footer>
+          <a
+            id="accounts"
+            href="./accounts.html"
+            target="_blank"
+            rel="noopener"
+            hidden
+          ></a>
           <a id="manage" href="./#/studio" target="_blank" rel="noopener"></a>
           <a id="classic" href="./#/" target="_blank" rel="noopener"></a>
         </footer>

@@ -19,7 +19,13 @@ import MusicNote from '@material-ui/icons/MusicNote'
 import Refresh from '@material-ui/icons/Refresh'
 import Search from '@material-ui/icons/Search'
 import { formatDuration, formatNumber } from '../utils/formatters'
-import { filters, loadTracks, missing, searchTracks } from './tracks'
+import {
+  filters,
+  originalFilters,
+  loadTracks,
+  missing,
+  searchTracks,
+} from './tracks'
 import TrackEditor from './TrackEditor'
 import BatchPanel from './BatchPanel'
 
@@ -115,7 +121,7 @@ const useStyles = makeStyles(
   { name: 'SunrainStudio' },
 )
 
-function DedupSummary({ originals, duplicates, dedupPending }) {
+function DedupSummary({ originals, duplicates, dedupPending, inplace }) {
   const styles = useStyles()
   const { t } = useStudioText()
   if (originals == null) return null
@@ -136,17 +142,18 @@ function DedupSummary({ originals, duplicates, dedupPending }) {
         </span>
       </Typography>
       <Typography component="p" variant="caption" color="textSecondary">
-        {t('dedupInfo')}
+        {t(inplace ? 'originalDedupInfo' : 'dedupInfo')}
         {dedupPending > 0 && ' ' + t('comparisonPending')}
       </Typography>
     </div>
   )
 }
 
-const TrackRow = ({ track, onEdit }) => {
+const TrackRow = ({ track, onEdit, inplace }) => {
   const styles = useStyles()
   const { t } = useStudioText()
   const gaps = Object.keys(missing).filter((key) => missing[key](track))
+  const imported = !inplace && track.imported
   const parts = track.path.split(/[\\/]/)
   const filename = parts.pop()
   return (
@@ -154,7 +161,7 @@ const TrackRow = ({ track, onEdit }) => {
       button
       className={styles.row}
       onClick={() => onEdit(track)}
-      disabled={track.imported || !!track.readonly}
+      disabled={imported || !!track.readonly}
       title={track.path}
     >
       <span className={styles.icon}>
@@ -186,7 +193,7 @@ const TrackRow = ({ track, onEdit }) => {
       <Typography variant="body2" color="primary" className={styles.action}>
         {track.readonly ? (
           t('playOnly')
-        ) : track.imported ? (
+        ) : imported ? (
           <>
             <CheckCircleOutline fontSize="small" />
             {t('imported')}
@@ -203,6 +210,7 @@ const TrackList = () => {
   const styles = useStyles()
   const { t, message } = useStudioText()
   const [tracks, setTracks] = useState([])
+  const [inplace, setInplace] = useState(null)
   const [error, setError] = useState('')
   const [skipped, setSkipped] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -222,6 +230,7 @@ const TrackList = () => {
     loadTracks(signal)
       .then((result) => {
         if (signal.aborted) return
+        setInplace(result.inplace === true)
         setTracks(result.tracks || [])
         const { originals, duplicates, dedupPending } = result
         setDedup({ originals, duplicates, dedupPending })
@@ -237,10 +246,12 @@ const TrackList = () => {
     return () => controller.abort()
   }, [loading])
 
+  const choices = inplace ? originalFilters : filters
+  const activeFilter = choices[filter] ? filter : '全部'
   const matches = useMemo(() => searchTracks(tracks, query), [tracks, query])
   const filtered = useMemo(
-    () => matches.filter(filters[filter]),
-    [matches, filter],
+    () => matches.filter(choices[activeFilter]),
+    [matches, choices, activeFilter],
   )
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize))
   const current = Math.min(pageCount, page)
@@ -265,11 +276,22 @@ const TrackList = () => {
           {t('refresh')}
         </Button>
       </div>
-      <Typography variant="body2" color="textSecondary">
-        {t('intro')}
-      </Typography>
-      <DedupSummary {...dedup} />
-      <BatchPanel onImported={refresh} />
+      {inplace === true && (
+        <Alert severity="warning">{t('originalIntro')}</Alert>
+      )}
+      {inplace === false && (
+        <Typography variant="body2" color="textSecondary">
+          {t('intro')}
+        </Typography>
+      )}
+      <DedupSummary {...dedup} inplace={inplace} />
+      {inplace !== null && (
+        <BatchPanel
+          key={`batch-${inplace}`}
+          inplace={inplace}
+          onImported={refresh}
+        />
+      )}
       <Typography variant="h6" component="h2">
         {t('single')}
       </Typography>
@@ -295,19 +317,20 @@ const TrackList = () => {
           }}
         />
         <div className={styles.filters}>
-          {Object.entries(filters).map(([label, predicate]) => (
-            <Chip
-              key={label}
-              label={`${t(label)} ${matches.filter(predicate).length}`}
-              color={label === filter ? 'primary' : 'default'}
-              variant={label === filter ? 'default' : 'outlined'}
-              aria-pressed={label === filter}
-              onClick={() => {
-                setFilter(label)
-                setPage(1)
-              }}
-            />
-          ))}
+          {inplace !== null &&
+            Object.entries(choices).map(([label, predicate]) => (
+              <Chip
+                key={label}
+                label={`${t(label)} ${matches.filter(predicate).length}`}
+                color={label === activeFilter ? 'primary' : 'default'}
+                variant={label === activeFilter ? 'default' : 'outlined'}
+                aria-pressed={label === activeFilter}
+                onClick={() => {
+                  setFilter(label)
+                  setPage(1)
+                }}
+              />
+            ))}
         </div>
       </Paper>
       {loading && <LinearProgress aria-label={t('reading')} />}
@@ -324,7 +347,12 @@ const TrackList = () => {
         <>
           <List disablePadding>
             {visible.map((track) => (
-              <TrackRow key={track.id} track={track} onEdit={setEditing} />
+              <TrackRow
+                key={track.id}
+                track={track}
+                inplace={inplace}
+                onEdit={setEditing}
+              />
             ))}
           </List>
           <div className={styles.footer}>
@@ -358,8 +386,10 @@ const TrackList = () => {
       )}
       {editing && (
         <TrackEditor
+          key={`editor-${inplace}`}
+          inplace={inplace}
           track={editing}
-          onImported={markImported}
+          onImported={inplace ? refresh : markImported}
           onClose={() => setEditing(null)}
         />
       )}

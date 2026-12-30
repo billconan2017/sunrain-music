@@ -259,6 +259,17 @@ header {
 #accountMenu span {
   font-weight: bold;
 }
+#accountMenu a {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+#accountMenu a span {
+  font-weight: 500;
+}
+#accountMenu a svg {
+  width: 18px;
+}
 #accountMenu button {
   text-align: left;
 }
@@ -793,10 +804,35 @@ dialog .primary {
   width: 100%;
   height: 44px;
 }
-dialog .switch {
-  display: block;
-  margin: 18px auto 0;
+.signLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  justify-content: space-between;
+  margin-top: 14px;
 }
+.signLinks button {
+  min-height: 34px;
+}
+#changeForm {
+  color: #b43c1d;
+  font-weight: 600;
+}
+#sign .hint {
+  font-size: 13px;
+  color: #565d63;
+  line-height: 1.6;
+}
+#joinRules {
+  margin-top: 8px;
+}
+#joinSuccess {
+  border-radius: 10px;
+  padding: 12px;
+  background: #edf9f6;
+  color: #116452;
+}
+#joinError,
 #problem {
   font-size: 13px;
   margin: 16px 0;

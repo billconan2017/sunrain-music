@@ -19,6 +19,8 @@ const icons = {
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l4 2',
   list: 'M3 6H20M3 12H14M3 18H10M20 11v7a3 2 0 1 1-3-2h3M20 11l2 1',
   studio: 'M3 7h5m4 0h9M3 17h10m4 0h4M8 5h4v4H8zM13 15h4v4h-4z',
+  accounts:
+    'M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 21v-2a5 5 0 0 1 5-5h5M15 18l2 2 5-6',
   arrow: 'M10 6l6 6-6 6',
   back: 'M15 6l-6 6 6 6',
   down: 'M6 9l6 6 6-6',
@@ -47,6 +49,23 @@ const dict = {
   account: '账号|Username',
   password: '密码|Password',
   welcome: '登录音乐播放器|Sign in to listen',
+  register: '申请账号|Request an account',
+  toLogin: '返回登录|Back to sign in',
+  joinHint:
+    '只需填写想用的账号。管理员审核通过后会为你设置初始密码。|Choose a username. An administrator will set your initial password after approval.',
+  joinRules:
+    '3–32 个字符，以汉字、英文字母或数字开头，后面还可用下划线、点和短横线。|Use 3–32 characters. Start with a Chinese character, English letter or digit. You can also use _ . - after the first character.',
+  submitJoin: '提交申请|Submit request',
+  joining: '正在提交…|Submitting…',
+  joinSuccess:
+    '已提交申请。请联系管理员确认审核结果，领取初始密码后再登录。|Request submitted. Contact your administrator for approval and an initial password before signing in.',
+  invalidName:
+    '请按上面的规则填写账号。|Check the username requirements above.',
+  rateLimit:
+    '申请过于频繁，请稍后再试。|Too many requests. Please try again later.',
+  joinFailed:
+    '申请提交失败，请稍后重试。|Could not submit your request. Try again later.',
+  accounts: '账号审核|Account requests',
   login: '登录|Sign in',
   logout: '退出登录|Sign out',
   home: '发现音乐|Discover',
@@ -135,8 +154,7 @@ function toast(m) {
 }
 // Repair common GBK/UTF-8 tags decoded as Latin-1 for display only.
 function nameOf(s) {
-  if (!s || !/[\u0080-\u00ff]{2}/.test(s) || /[^\u0000-\u00ff]/.test(s))
-    return s
+  if (!s || !/[\u0080-\u00ff]{2}/.test(s) || /[\u0100-\uffff]/.test(s)) return s
   const raw = Uint8Array.from(s, (c) => c.charCodeAt(0))
   for (const encoding of ['utf-8', 'gb18030']) {
     try {
@@ -272,8 +290,11 @@ function frame() {
   $('#classic').innerHTML = icon('expand') + `<span>${t('classic')}</span>`
   $('#manage').innerHTML = icon('studio') + `<span>${t('studio')}</span>`
   $('#manage').hidden = !api.session()?.isAdmin
+  $('#accounts').innerHTML = icon('accounts') + `<span>${t('accounts')}</span>`
+  $('#accounts').title = t('accounts')
+  $('#accounts').hidden = !api.session()?.isAdmin
   for (const el of document.querySelectorAll('#accountMenu a')) el.remove()
-  for (const id of ['classic', 'manage']) {
+  for (const id of ['classic', 'manage', 'accounts']) {
     const link = $('#' + id)
     if (!link.hidden) {
       const a = link.cloneNode(true)
@@ -556,7 +577,28 @@ function toggle() {
 function signIn() {
   $('#shell').hidden = true
   frame()
+  if (location.hash === '#register') changeForm(true)
   if (!$('#sign').open) $('#sign').showModal()
+}
+function translate(el, key) {
+  el.dataset.t = key
+  el.textContent = t(key)
+}
+function changeForm(join) {
+  $('#signForm').hidden = join
+  $('#joinForm').hidden = !join
+  $('#joinSuccess').hidden = true
+  $('#pass').value = ''
+  for (const el of [$('#problem'), $('#joinError')]) {
+    delete el.dataset.t
+    el.textContent = ''
+  }
+  translate($('#signTitle'), join ? 'register' : 'welcome')
+  translate($('#changeForm'), join ? 'toLogin' : 'register')
+  if (join) $('#requestedUser').value = $('#user').value.trim().slice(0, 32)
+  if (!join && location.hash === '#register')
+    history.replaceState(null, '', location.pathname + location.search)
+  $(join ? '#requestedUser' : '#user').focus()
 }
 function quit() {
   ++seq
@@ -577,19 +619,73 @@ async function enter() {
   }
 }
 $('#sign').oncancel = (e) => e.preventDefault()
+$('#changeForm').onclick = () => changeForm($('#joinForm').hidden)
+$('#joinForm').onsubmit = async (e) => {
+  e.preventDefault()
+  const button = $('#joinForm .primary')
+  if (button.disabled) return
+  const input = $('#requestedUser')
+  const username = input.value.trim()
+  const error = $('#joinError')
+  if (
+    !/^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_.-]{2,31}$/.test(
+      username,
+    )
+  ) {
+    translate(error, 'invalidName')
+    input.focus()
+    return
+  }
+  delete error.dataset.t
+  error.textContent = ''
+  button.disabled = input.disabled = $('#changeForm').disabled = true
+  translate(button, 'joining')
+  try {
+    const result = await fetch('/studio/api/register', {
+      method: 'POST',
+      mode: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ username }),
+      signal: AbortSignal.timeout(20000),
+    })
+    if (result.status !== 202) {
+      translate(
+        error,
+        { 400: 'invalidName', 429: 'rateLimit' }[result.status] || 'joinFailed',
+      )
+      return
+    }
+    $('#user').value = username
+    changeForm(false)
+    $('#joinSuccess').hidden = false
+  } catch {
+    translate(error, 'joinFailed')
+  } finally {
+    button.disabled = input.disabled = $('#changeForm').disabled = false
+    translate(button, 'submitJoin')
+  }
+}
 $('#signForm').onsubmit = async (e) => {
   e.preventDefault()
-  const button = $('#sign .primary')
-  button.disabled = true
+  const button = $('#signForm .primary')
+  if (button.disabled) return
+  button.disabled = $('#changeForm').disabled = true
+  $('#joinSuccess').hidden = true
+  delete $('#problem').dataset.t
   $('#problem').textContent = ''
   try {
     await api.login($('#user').value.trim(), $('#pass').value)
     $('#pass').value = ''
     enter()
   } catch {
-    $('#problem').textContent = t('wrong')
+    translate($('#problem'), 'wrong')
   } finally {
-    button.disabled = false
+    button.disabled = $('#changeForm').disabled = false
   }
 }
 $('#find').onsubmit = (e) => {

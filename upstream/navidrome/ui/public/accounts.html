@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#fffdf9" />
+    <title>Sunrain · 账号审核</title>
+    <link rel="icon" href="./favicon.ico" />
+    <link rel="stylesheet" href="./listen.css" />
+    <link rel="stylesheet" href="./accounts.css" />
+    <script type="module" src="./accounts.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="./listen.html">
+        <img alt="" src="./sunrise.svg" width="36" height="36" />
+        Sunrain
+      </a>
+      <a href="./listen.html" data-t="listen"></a>
+      <button class="switch" id="language" data-t="language"></button>
+    </header>
+    <main>
+      <div class="toolbar">
+        <h1 data-t="title"></h1>
+        <nav id="users" hidden>
+          <a href="./#/user" data-t="manage"></a>
+          <a class="primary" href="./#/user/create" data-t="create"></a>
+        </nav>
+      </div>
+      <p id="notice" role="status"></p>
+      <button class="primary" id="retry" data-t="retry" hidden></button>
+      <a
+        class="primary"
+        id="signIn"
+        href="./listen.html"
+        data-t="signIn"
+        hidden
+      ></a>
+      <section id="pending" hidden aria-labelledby="listTitle">
+        <div class="toolbar">
+          <h2 id="listTitle">
+            <span data-t="pending"></span> <span id="count"></span>
+          </h2>
+          <button id="refresh" data-t="refresh"></button>
+        </div>
+        <ul id="requests"></ul>
+        <p class="empty" data-t="empty" hidden></p>
+      </section>
+    </main>
+    <template id="request">
+      <li>
+        <div><bdi></bdi><time></time></div>
+        <div class="actions">
+          <button class="reject" data-t="reject"></button>
+          <button class="approve" data-t="approve"></button>
+        </div>
+      </li>
+    </template>
+    <dialog aria-labelledby="action" aria-describedby="who details">
+      <form id="review" method="dialog" autocomplete="off">
+        <h2 id="action"></h2>
+        <bdi id="who"></bdi>
+        <p id="details"></p>
+        <fieldset>
+          <label for="password" data-t="password"></label>
+          <input
+            type="password"
+            id="password"
+            autocomplete="new-password"
+            aria-describedby="rules"
+            required
+          />
+          <p id="rules" data-t="rules"></p>
+          <label for="confirm" data-t="confirm"></label>
+          <input
+            type="password"
+            id="confirm"
+            autocomplete="new-password"
+            required
+          />
+        </fieldset>
+        <p role="alert" id="error"></p>
+        <div class="actions">
+          <button id="cancel" type="button" data-t="cancel"></button>
+          <button class="primary" id="submit"></button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

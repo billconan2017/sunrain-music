@@ -32,7 +32,7 @@ services:
     networks: [private]
   music:
     build: .
-    image: ghcr.io/billconan2017/sunrain-music:${SUNRAIN_VERSION:-0.3.4}
+    image: ghcr.io/billconan2017/sunrain-music:${SUNRAIN_VERSION:-0.3.5}
     container_name: sunrain-music
     depends_on: [player]
     user: "${PUID:-1000}:${PGID:-1000}"
@@ -42,7 +42,9 @@ services:
     environment:
       TZ: Asia/Shanghai
       SUNRAIN_LOOKUPS: "${SUNRAIN_LOOKUPS:-4}"
+      SUNRAIN_INPLACE: "${SUNRAIN_INPLACE:-false}"
     volumes:
+      # Only these three mounts change to :rw for opt-in original file edits.
       - '${MUSIC_DIR:-./library/ready}:/source/ready:ro'
       - '${INBOX_DIR:-./library/inbox}:/source/inbox:ro'
       - '${CAR_DIR:-./library/car}:/source/car:ro'
