@@ -98,4 +98,4 @@ def require_identity(tags):
     if 'title' in problems or 'artist' in problems:
         raise ValueError('请填写有效的曲名和歌手，去除乱码及占位文字')
     if problems:
-        raise ValueError('请先修正专辑、专辑歌手或作曲字段中的乱码')
+        raise ValueError('请先修正专辑、专辑歌手或作曲字段中的乱码或广告')

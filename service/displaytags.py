@@ -5,6 +5,7 @@ import json
 import re
 
 from musictext import repair
+from playback_guard import covered_albums
 
 MAX_JSON = 2 * 1024 * 1024
 _SLOTS = asyncio.Semaphore(2)
@@ -132,10 +133,22 @@ def _rewrite(route, raw, withdrawn=None):
             if len(kept) != len(items):
                 items[:] = kept
                 changed = True
+    albums = []
     for target in targets:
         keys = target.split('.')
         for row in _rows(root, keys):
             changed |= _record(row, keys[-1])
+            if (withdrawn and route in _REST and str(row.get('coverArt','')).startswith('al-')
+                    and keys[-1] in ('album', 'song', 'entry')):
+                key = row.get('id') if keys[-1]=='album' else row.get('albumId')
+                if isinstance(key, str) and key:
+                    albums.append((key, row))
+    if albums:
+        covered = covered_albums({key for key, _ in albums})
+        for key, row in albums:
+            if key not in covered:
+                row.pop('coverArt', None)
+                changed = True
     if changed:
         return json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
 

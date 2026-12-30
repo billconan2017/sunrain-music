@@ -1,6 +1,6 @@
-# Sunrain 音乐 v0.4.0
+# Sunrain 音乐 v0.4.1
 
-自托管音乐库，网页与 Android 共用播放账号。v0.4.0 提供新版播放器和[曲目审核工作台](LIBRARY_REVIEW.md)。系统先检查标签，再对通过审核的录音去重、发布。默认只读接入原曲库，标签修改保存到独立副本。管理员也可启用原文件写回。
+自托管音乐库，网页与 Android 共用播放账号。v0.4.1 提供新版播放器和[曲目审核工作台](LIBRARY_REVIEW.md)。系统先检查标签，再对通过审核的录音去重、发布。短乱码和网址广告也进入审核。首页优先推荐有本地封面的专辑，缺图时使用自带插画。默认只读接入原曲库，标签修改保存到独立副本。管理员也可启用原文件写回。
 
 **简体中文 / English**　登录页和播放器顶栏可以切换界面语言。网页和安卓分别记住各自的选择。切换语言不会修改歌曲名、歌手、歌词或文件路径。
 
@@ -50,7 +50,7 @@ Listeners can request an account by username at `/app/listen.html#register`. Adm
 适用 Linux x86-64。需要 Docker Compose v2。音乐管理服务和 Navidrome 后端通过项目私有网络连接。只向宿主机发布网页端口。拉取命令如下。
 
 ```sh
-docker pull ghcr.io/billconan2017/sunrain-music:0.4.0
+docker pull ghcr.io/billconan2017/sunrain-music:0.4.1
 ```
 
 私有包需先用有读取权限的 GitHub 账号在本机登录 ghcr.io。请勿把凭据写入配置、Git 或命令历史。也可以在仓库根目录使用 `docker compose build music` 从源码构建。
@@ -68,11 +68,11 @@ sh first-admin.sh
 
 登录 [本机播放器](http://127.0.0.1:4534/)，等待首次扫描和本地指纹比对结束。进入「曲目审核」处理问题曲目，再到「刮削整理」预览缺项，按需选择「批量执行」。副本会额外占用磁盘空间，已导入的项目在后续副本批次中跳过。在线匹配或补全会向第三方发送必要的曲名、歌手、专辑或时长等查询数据，不上传音频。外部服务可能没有匹配结果。
 
-## 已有部署升级到 v0.4.0
+## 已有部署升级到 v0.4.1
 
 1. 等待当前批次结束，备份 `.env`、`compose.yaml`、`playback` 和 `studio`。保留已有账号和审核数据，无需再次建管理员。
-2. 对照 v0.4.0 的 `compose.yaml` 合并配置，保留现有输入目录、用户权限及写回设置。在 `services.music.volumes` 增加 `./playback:/player-index:ro` 供只读核对旧链接。如果自定义了播放数据目录，左侧路径应与 `player` 挂到 `/data` 的目录相同。不要将此挂载改成可写。
-3. 在 `.env` 中设置 `SUNRAIN_VERSION=0.4.0`，然后在项目目录执行以下命令。
+2. 对照 v0.4.1 的 `compose.yaml` 合并配置，保留现有输入目录、用户权限及写回设置。在 `services.music.volumes` 增加 `./playback:/player-index:ro` 供只读核对旧链接。如果自定义了播放数据目录，左侧路径应与 `player` 挂到 `/data` 的目录相同。不要将此挂载改成可写。
+3. 在 `.env` 中设置 `SUNRAIN_VERSION=0.4.1`，然后在项目目录执行以下命令。
 
 ```sh
 docker compose config -q

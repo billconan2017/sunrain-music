@@ -3,7 +3,7 @@
 import unittest
 from dataclasses import replace
 
-from review_core import Review, publication, screen
+from review_core import Review, publication, screen, blocking
 
 
 TAGS = {'title': '示例曲', 'artist': '示例歌手'}
@@ -18,6 +18,15 @@ def approved(key, group=None):
 
 
 class Screening(unittest.TestCase):
+    def test_legacy_short_titles_and_advertisements(self):
+        for name in ('默','那英','迷漫'):
+            legacy = name.encode('gbk').decode('latin1')
+            self.assertEqual(blocking(TAGS | {'title':legacy}), {'title':'garbled'})
+        for field in ('artist','title','composer','albumArtist','album'):
+            self.assertIn(field, blocking(TAGS | {field:'samples.example.com-歌手'}))
+        self.assertIn('artist', blocking(TAGS | {'artist':r'歌手甲\歌手乙'}))
+        self.assertEqual(blocking(TAGS | {'title':'Été','album':'未知专辑'}), {})
+
     def test_fragmented_placeholders(self):
         for value in ('??&???', '---', '…', '／', 'N/A', 'NULL', '未知唱片集 (日期)'):
             self.assertEqual(screen(TAGS | {'artist': value}), {'artist': 'placeholder'})

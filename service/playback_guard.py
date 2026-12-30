@@ -14,6 +14,24 @@ VIEW = Path('/store/view')
 DIRECT = {'stream', 'download', 'getsong', 'getlyricsbysongid', 'getcoverart'}
 
 
+def covered_albums(ids, db=DATABASE):
+    """An album art identifier alone can point at the player's stock graphic."""
+    keys = tuple(ids)
+    if not keys:
+        return set()
+    result = set()
+    with closing(sqlite3.connect(db, uri=True, timeout=2)) as con:
+        for offset in range(0, len(keys), 400):
+            subset = keys[offset:offset + 400]
+            marks = ','.join('?' for _ in subset)
+            result.update(key for key, in con.execute(
+                'SELECT DISTINCT m.album_id FROM media_file m '
+                'LEFT JOIN folder f ON f.id=m.folder_id '
+                f'WHERE m.album_id IN ({marks}) AND m.missing=0 '
+                'AND (m.has_cover_art=1 OR length(f.image_files)>2)', subset))
+    return result
+
+
 def requested_ids(path, query, body):
     native = re.fullmatch(r'/api/song/([^/]+)/?', path)
     if native:

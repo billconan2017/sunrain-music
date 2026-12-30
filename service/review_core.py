@@ -25,6 +25,8 @@ _PLACEHOLDER = re.compile(
     r'未知(?:歌手|艺术家|专辑|曲目|歌曲|作曲家?|歌名)?|未分类专辑|未命名|无标题|'
     r'(?:track|曲目|音轨)[\s_.-]*[0-9]+|[?？]{2,}|n/a|null|未知唱片集(?:\s*\(.+\))?)', re.I)
 _HAN = re.compile(r'[\u3400-\u9fff]')
+_ADVERTISEMENT = re.compile(
+    r'https?://|www\.|\.(?:com|net|cn|org)\b|公众号|免费下载|加群|微信|QQ\s*\d+|音乐网|混音网', re.I)
 
 
 @lru_cache(maxsize=32768)
@@ -33,6 +35,15 @@ def _garbled(text):
             or any(unicodedata.category(c) in {'Cc', 'Cs', 'Co', 'Cf'} for c in text)):
         return True
     # Require evidence of a reversible misreading. Non-ASCII alone is valid.
+    # A whole Chinese name stored as Latin-1 can consist entirely of accented
+    # letters. For a two-byte title also require a non-letter, to protect names.
+    if (re.fullmatch(r'[\xa1-\xff]+', text) and
+            (len(text) >= 4 or (len(text) == 2 and not text.isalpha()))):
+        try:
+            if re.fullmatch(r'[\u3400-\u9fff]+', text.encode('latin1').decode('gbk')):
+                return True
+        except UnicodeError:
+            pass
     for encoding in ('latin1', 'cp1252', 'gbk'):
         try:
             raw = text.encode(encoding)
@@ -72,8 +83,10 @@ def screen(tags):
             issues[key] = 'garbled'
         elif not any(c.isalnum() for c in text):
             issues[key] = 'invalid'
+        elif key in REQUIRED and ('\\' in text or len(text) >= 180):
+            issues[key] = 'invalid'
         elif (key == 'artist' and text.casefold() in ('群星', 'various artists')
-              or re.search(r'https?://|www\.|公众号|免费下载|加群|QQ\s*\d{5,}', text, re.I)):
+              or _ADVERTISEMENT.search(text)):
             issues[key] = 'placeholder'
     return issues
 
@@ -81,7 +94,9 @@ def screen(tags):
 def blocking(tags):
     """Missing optional credits are harmless. Actual encoding corruption needs review."""
     return {key: issue for key, issue in screen(tags).items()
-            if key in REQUIRED or (key in ('album','albumArtist','composer') and issue == 'garbled')}
+            if key in REQUIRED or (key in ('album','albumArtist','composer') and
+                (issue == 'garbled' or (issue == 'placeholder' and _ADVERTISEMENT.search(
+                    unicodedata.normalize('NFKC', tags[key])))))}
 
 
 def _identifier(value):
