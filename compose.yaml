@@ -32,7 +32,7 @@ services:
     networks: [private]
   music:
     build: .
-    image: ghcr.io/billconan2017/sunrain-music:${SUNRAIN_VERSION:-0.3.1}
+    image: ghcr.io/billconan2017/sunrain-music:${SUNRAIN_VERSION:-0.3.2}
     container_name: sunrain-music
     depends_on: [player]
     user: "${PUID:-1000}:${PGID:-1000}"

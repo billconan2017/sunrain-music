@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#fffdf9" />
+    <title>Sunrain · 音乐</title>
+    <link rel="icon" href="./favicon.ico" />
+    <link rel="stylesheet" href="./listen.css" />
+    <script type="module" src="./listen.js"></script>
+  </head>
+  <body>
+    <audio id="sound" preload="metadata"></audio>
+    <dialog id="sign">
+      <form id="signForm">
+        <div class="brand"></div>
+        <h1 data-t="welcome"></h1>
+        <label data-t="account" for="user"></label
+        ><input id="user" autocomplete="username" required maxlength="120" />
+        <label data-t="password" for="pass"></label
+        ><input
+          type="password"
+          id="pass"
+          autocomplete="current-password"
+          required
+        />
+        <p id="problem" role="alert"></p>
+        <button class="primary" data-t="login"></button>
+        <button type="button" class="switch" data-a="lang"></button>
+      </form>
+    </dialog>
+    <div id="shell" hidden>
+      <aside>
+        <div class="brand"></div>
+        <nav id="menu"></nav>
+        <section id="lists"></section>
+        <footer>
+          <a id="manage" href="./#/studio" target="_blank" rel="noopener"></a>
+          <a id="classic" href="./#/" target="_blank" rel="noopener"></a>
+        </footer>
+      </aside>
+      <main>
+        <header>
+          <button class="back" data-a="back"></button>
+          <form id="find">
+            <button id="loupe"></button
+            ><input
+              type="search"
+              id="query"
+              maxlength="100"
+              autocomplete="off"
+            />
+          </form>
+          <div class="right">
+            <button data-a="lang" class="switch"></button
+            ><button id="openUser" data-a="user"></button>
+          </div>
+          <div id="accountMenu" hidden>
+            <span></span><button data-a="logout" data-t="logout"></button>
+          </div>
+        </header>
+        <div id="page"></div>
+      </main>
+      <section id="full" hidden>
+        <div class="detail">
+          <button class="collapse" data-a="collapse"></button>
+          <div id="record"></div>
+          <div id="verse"></div>
+        </div>
+      </section>
+      <div id="queue" hidden>
+        <div id="queueHead"></div>
+        <div id="entries"></div>
+      </div>
+      <section id="controls">
+        <div class="meta">
+          <button id="track" data-a="full"></button
+          ><button id="heart" data-a="favNow"></button>
+        </div>
+        <div class="transport">
+          <div id="nav"></div>
+          <div id="progress">
+            <small id="time"></small
+            ><input type="range" id="seek" min="0" max="1000" value="0" /><small
+              id="total"
+            ></small>
+          </div>
+        </div>
+        <div id="extras">
+          <button data-a="full" id="words"></button
+          ><button data-a="volume" id="volume"></button
+          ><input type="range" id="level" min="0" max="100" value="90" /><button
+            data-a="queue"
+            id="qToggle"
+          ></button>
+        </div>
+      </section>
+    </div>
+    <div id="toast" hidden role="status"></div>
+  </body>
+</html>

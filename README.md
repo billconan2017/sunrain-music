@@ -6,6 +6,12 @@
 
 Self-hosted music player and library manager. Choose English on the login screen or in the player toolbar. Switching the interface language keeps track metadata and lyrics in their original language. Source folders are mounted read-only. The player shows a preferred copy of each matched recording. Enrichment writes verified copies to a separate folder.
 
+## 听歌与管理
+
+- 听歌用 `/app/listen.html`。手机和电脑浏览器共用播放账号，支持发现音乐、收藏、最近播放的专辑、歌单、搜索、播放队列和滚动歌词。点击底部曲名进入歌词页。同步歌词可以点选跳转。播放队列保存在当前网页中。
+- 管理用 `/app/#/studio`。有管理权限时可以从试听页的「刮削整理」打开新标签页。后台的批量整理任务可在关闭页面后继续运行。
+- For listening, open `/app/listen.html`. For library management, open `/app/#/studio`. These pages share the same account. Opening the editor in another tab keeps playback running.
+
 ## 能做什么
 
 - 本地扫库，跨目录识别重复录音，优先无损容器、声道、码率、采样率和标签完整性。用去除 ID3 后的完整内容摘要比对重复 MP3，再比对 Chromaprint 指纹、时长。对同名同歌手、时长略有差异的候选，额外检查整首的四个区间。无法确定的版本独立保留。
@@ -18,7 +24,7 @@ Self-hosted music player and library manager. Choose English on the login screen
 适用 Linux x86-64。需要 Docker Compose v2。音乐管理服务和 Navidrome 后端通过项目私有网络连接。只向宿主机发布网页端口。拉取命令如下。
 
 ```sh
-docker pull ghcr.io/billconan2017/sunrain-music:0.3.1
+docker pull ghcr.io/billconan2017/sunrain-music:0.3.2
 ```
 
 私有包需先用有读取权限的 GitHub 账号在本机登录 ghcr.io。请勿把凭据写入配置、Git 或命令历史。也可以在仓库根目录使用 `docker compose build music` 从源码构建。
@@ -36,7 +42,7 @@ sh first-admin.sh
 
 网页默认入口为 http://127.0.0.1:4534/app/ 。点击「刮削整理」，先预览缺项，再选择「批量执行」。副本额外占用磁盘空间，成功的项目会在后续批次中跳过。音频指纹运算在本机执行，首次扫库期间需要等待。在线补全向第三方发送必要的曲名、歌手、专辑和时长等查询数据；不上传音频。外部目录缺失或受限时不保证所有资料都能补齐。默认不使用大模型或个人 API 密钥。
 
-安卓安装包可单独构建或从[发行页](https://github.com/billconan2017/sunrain-music/releases)取得。把已签名的客户端放到 `studio/Sunrain-Music-0.2.1.apk` 后可在服务器的 `/android` 下载。安装后输入服务器根地址，用网页账号登录。不要将私人服务器地址编入对外发布的客户端。
+安卓安装包可按 [Android 说明](android/BUILD.md)单独构建。把已签名的客户端放到 `studio/Sunrain-Music-0.2.1.apk` 后可在服务器的 `/android` 下载。安装后输入服务器根地址，用网页账号登录。不要将私人服务器地址编入对外发布的客户端。
 
 ## 开源项目与改动
 
