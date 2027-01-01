@@ -78,7 +78,7 @@ public final class PlaybackService extends Service {
                         publish();
                     }
                 },main).build();
-        session = new MediaSession(this,"Sunrain");
+        session = new MediaSession(this,"Xibao Music");
         session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         session.setSessionActivity(openApp());
         session.setCallback(new MediaSession.Callback() {

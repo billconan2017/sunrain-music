@@ -21,7 +21,8 @@ final class Library {
     final String base, user;
     private String salt,token;
     private volatile String webToken;
-    private volatile boolean serverSorted;
+    private volatile boolean serverSorted, hasDirectoryFilters;
+    boolean directoryFilters() { return nativeAccess() && hasDirectoryFilters; }
     private final Set<String> reports=java.util.Collections.synchronizedSet(new HashSet<>());
     boolean nativeAccess() { return !closed && webToken!=null; }
     boolean closed() { return closed; }
@@ -31,6 +32,7 @@ final class Library {
             if (closed || !user.equals(fresh.user) || !fresh.nativeAccess()) throw new Error(Issue.SESSION);
             salt=fresh.salt;
             token=fresh.token;
+            hasDirectoryFilters=fresh.hasDirectoryFilters;
             webToken=fresh.webToken;
         }
     }
@@ -92,6 +94,7 @@ final class Library {
         JSONObject body = new JSONObject().put("username",name).put("password",password);
         JSONObject logged = json(base+"/auth/login", body);
         Library result = new Library(base,logged);
+        result.hasDirectoryFilters=logged.optInt("directoryFilters",0)==1;
         // Native title pagination requires the web bearer. Never persist it or send it to /rest.
         Object jwt=logged.opt("token");
         if (jwt instanceof String && ((String)jwt).matches("[a-zA-Z0-9_.-]+"))
@@ -146,7 +149,7 @@ final class Library {
     }
     private synchronized String url(String method, String... params) {
         StringBuilder s = new StringBuilder(base).append("/rest/").append(method)
-            .append(".view?c=SunrainAndroid&v=1.16.1&f=json&u=").append(enc(user))
+            .append(".view?c=XibaoAndroid&v=1.16.1&f=json&u=").append(enc(user))
             .append("&s=").append(enc(salt)).append("&t=").append(enc(token));
         for (int i=0;i<params.length;i+=2)
             s.append('&').append(params[i]).append('=').append(enc(params[i+1]));
@@ -186,9 +189,14 @@ final class Library {
         final Section kind;
         final long size;
         final int songs;
+        final String artistGroup;
+        final int bitRate;
         volatile boolean favorite;
         Item(JSONObject obj, boolean nativeSong) throws Exception {
             kind=Section.TRACKS;
+            artistGroup="";
+            int rate=obj.optInt("bitRate",0);
+            bitRate=rate>0 && rate<100000?rate:0;
             size=0;
             songs=0;
             id = obj.getString("id");
@@ -214,6 +222,8 @@ final class Library {
         private Item(JSONObject obj,Section section) throws Exception {
             kind=section;
             boolean person=section==Section.ARTISTS;
+            artistGroup=person?obj.optString("artist_type",""):"";
+            bitRate=0;
             id=obj.getString("id");
             if (id.isEmpty() || (!person && !id.matches("[a-fA-F0-9]{32}"))) throw new Error(Issue.API);
             title=obj.optString(person?"name":"title","").trim();
@@ -268,11 +278,17 @@ final class Library {
             throw error;
         }
     }
-    private List<Item> directory(Section section, String query, int offset, String song,String initial) throws Exception {
+    private List<Item> directory(Section section, String query, int offset, String song,String initial,String group,String sort,String mvLang) throws Exception {
         String key=section==Section.ARTISTS?"artists":"videos";
         String route=key+"?title="+enc(query)+"&_start="+offset+"&_end="+(offset+PAGE)
                 +(song.isEmpty()?"":"&song="+enc(song))
                 +(initial.isEmpty()?"":"&initial="+enc(initial));
+        // Older servers ignore unknown options. Ask for a filtered list only
+        // when the server explicitly advertises support at sign-in.
+        if (directoryFilters() && section==Section.ARTISTS)
+            route+="&artist_type="+enc(group)+"&sort="+enc(sort);
+        if (directoryFilters() && section==Section.VIDEOS && song.isEmpty() && !mvLang.isEmpty())
+            route+="&mv_lang="+enc(mvLang);
         JSONArray rows=studio(route,null).optJSONArray(key);
         if (rows==null || rows.length()>PAGE) throw new Error(Issue.API);
         List<Item> list=new ArrayList<>();
@@ -281,7 +297,7 @@ final class Library {
     }
     List<Item> videosFor(Item song) throws Exception {
         if (song.kind!=Section.TRACKS || song.id.isEmpty()) throw new Error(Issue.API);
-        return directory(Section.VIDEOS,"",0,song.id,"");
+        return directory(Section.VIDEOS,"",0,song.id,"","","","");
     }
     String videoBearer() throws Error {
         String bearer=webToken;
@@ -360,9 +376,13 @@ final class Library {
         return browse(section,query,offset,genre,artist,"");
     }
     List<Item> browse(Section section, String query, int offset,String genre,String artist,String initial) throws Exception {
+        return browse(section,query,offset,genre,artist,initial,"solo","popular","");
+    }
+    List<Item> browse(Section section,String query,int offset,String genre,String artist,String initial,
+                      String group,String sort,String mvLang) throws Exception {
         if (closed) throw new Error(Issue.EXPIRED);
         if (section==Section.ARTISTS || section==Section.VIDEOS)
-            return directory(section,query,offset,"",section==Section.ARTISTS?initial:"");
+            return directory(section,query,offset,"",section==Section.ARTISTS?initial:"",group,sort,mvLang);
         if (section==Section.RANDOM)
             return parse(api("getRandomSongs","size",Integer.toString(PAGE))
                     .getJSONObject("randomSongs").optJSONArray("song"),false);

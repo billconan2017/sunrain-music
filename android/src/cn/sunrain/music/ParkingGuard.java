@@ -22,7 +22,7 @@ final class ParkingGuard implements AutoCloseable {
                 switch (method.getName()) {
                     case "hashCode": return System.identityHashCode(proxy);
                     case "equals": return args[0]==proxy;
-                    case "toString": return "Sunrain";
+                    case "toString": return "Xibao Music";
                     case "onUxRestrictionsChanged":
                         if (!permitted(args[0])) onRestricted.run();
                         break;

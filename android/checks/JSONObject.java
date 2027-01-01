@@ -8,7 +8,11 @@ public final class JSONObject {
     public JSONObject() { this(new JsonObject()); }
     public JSONObject(String json) { this(JsonParser.parseString(json).getAsJsonObject()); }
     JSONObject(JsonObject json) { value = json; }
-    public JSONObject put(String key, Object data) { value.addProperty(key, (String)data); return this; }
+    public JSONObject put(String key, Object data) {
+        if (data instanceof Number) value.addProperty(key,(Number)data);
+        else value.addProperty(key, (String)data);
+        return this;
+    }
     public String getString(String key) { return value.get(key).getAsString(); }
     public String optString(String key, String fallback) { return value.has(key) && value.get(key).isJsonPrimitive() ? getString(key) : fallback; }
     public Object opt(String key) {

@@ -181,7 +181,7 @@ export function accounts({api,toast}){
       if(actions.childElementCount) row.append(actions)
       pane.append(row)
     }
-    pane.append(el('p','u-note','账号仅在曦宝music 生效。预设账号受到保护，不能在此修改。'))
+    pane.append(el('p','u-note','账号仅在曦宝 Music 生效。预设账号受到保护，不能在此修改。'))
   }
 
   async function load(note=''){

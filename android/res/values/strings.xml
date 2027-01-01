@@ -5,7 +5,7 @@
     <string name="player_start_failed">播放器启动失败，请重新打开应用</string>
     <string name="bad_response">响应格式异常，请确认服务器地址和版本</string>
     <string name="unreachable">无法连接音乐服务器，请检查网络与地址</string>
-    <string name="app_name">曦宝music</string>
+    <string name="app_name">曦宝 Music</string>
     <string name="welcome">登录你的私人曲库</string>
     <string name="server">音乐服务器</string>
     <string name="server_hint">https://你的服务器地址</string>
@@ -143,4 +143,16 @@
     <string name="renew_prompt">浏览歌手和 MV 需要重新验证账号，点此输入密码。</string>
     <string name="server_update">当前服务器不支持此功能，请先更新服务器。</string>
     <string name="permission_denied">当前账号无权访问此内容。</string>
+    <string name="all_items">全部</string>
+    <string name="artists_solo">个人</string>
+    <string name="artists_band">乐队组合</string>
+    <string name="artists_group">团体合辑</string>
+    <string name="artist_popular">知名优先</string>
+    <string name="artist_order">歌手排序</string>
+    <string name="artist_name">首字母</string>
+    <string name="artist_total">收录数</string>
+    <string name="mv_chinese">中文</string>
+    <string name="mv_english">英文</string>
+    <string name="mv_other">其他语种</string>
+    <string name="mv_unknown">待确认</string>
 </resources>

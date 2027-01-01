@@ -5,7 +5,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 
-/** Sunrain palette and original, resolution-independent artwork. */
+/** Xibao palette and original, resolution-independent artwork. */
 final class Skin {
     static final int BG=0xff090f18, PANEL=0xff131e2b, SOFT=0xff1c2b3a, MINT=0xff7ce9cd,
             INK=0xff07231f, TEXT=0xfff4f8fc, DIM=0xffa5b5c7, ERR=0xffffaf9f, AMBER=0xffffbd6b;
@@ -28,6 +28,30 @@ final class Skin {
         @Override public int getOpacity() { return PixelFormat.OPAQUE; }
     }
 
+    /** A single code point keeps artist rows distinct from album artwork. */
+    static final class Monogram extends Drawable {
+        private final String text;
+        private final int fill;
+        private final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Monogram(String name) {
+            text=name.substring(0,name.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT);
+            fill=Color.HSVToColor(new float[]{Math.floorMod(name.hashCode(),360),0.55f,0.39f});
+            pen.setTextAlign(Paint.Align.CENTER);
+            pen.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        @Override public void draw(Canvas c) {
+            Rect r=getBounds();
+            float size=Math.min(r.width(),r.height());
+            pen.setColor(fill);
+            c.drawCircle(r.exactCenterX(),r.exactCenterY(),size*.49f,pen);
+            pen.setColor(0xffedfff7);
+            pen.setTextSize(size*.46f);
+            c.drawText(text,r.exactCenterX(),r.exactCenterY()-(pen.descent()+pen.ascent())/2f,pen);
+        }
+        @Override public void setAlpha(int alpha) { pen.setAlpha(alpha); }
+        @Override public void setColorFilter(ColorFilter value) { pen.setColorFilter(value); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
     static GradientDrawable surface(int a, int b, int radius, int border) {
         GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{a,b});
         d.setCornerRadius(radius);

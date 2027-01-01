@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Android 0.5.0 adapter for the isolated LAN library.
+"""Android 0.5.x and 0.6.x adapter for the isolated LAN library.
 
 Call from the host-checked app only, with access logging disabled. The Android
 app puts short-lived opaque credentials in /rest/ query strings. These are
@@ -7,6 +7,9 @@ not Navidrome credentials. The original mode remains entirely read-only. The
 Studio adapter can change private favorites and submit reports in a test DB.
 It cannot write public tags, approve submissions or change the media.
 """
+import asyncio
+from contextlib import closing
+from types import SimpleNamespace
 import ipaddress
 import json
 import math
@@ -137,7 +140,7 @@ def _projected(db):
 
 
 def _iter_rows(db,tab,start,count,query='',artist='',genre='',random=False,match=None,
-               studio=False,favorite_user=None):
+               studio=False,favorite_user=None,mv_lang=""):
     indexed = studio and _projected(db)
     sql,args=_BASE,[tab]
     if indexed:
@@ -172,6 +175,9 @@ def _iter_rows(db,tab,start,count,query='',artist='',genre='',random=False,match
     if indexed and tab=='video' and not random:
         import mv_sections
         mv_sections.install(db)
+        if mv_lang:
+            sql+=' AND mv_lang(s.id)=?'
+            args.append(mv_lang)
         order=' ORDER BY mv_sort(s.id),s.artist COLLATE NOCASE,s.rowid'
     sql+=(' ORDER BY random()' if random else order)+' LIMIT ? OFFSET ?'
     for row in db.execute(sql,(*args,count,start)):
@@ -182,6 +188,23 @@ def _iter_rows(db,tab,start,count,query='',artist='',genre='',random=False,match
 
 def _rows(*args, **kwargs):
     return list(_iter_rows(*args, **kwargs))
+
+
+def _directory(db,query,initial,start,count,kind,sort):
+    """Share the indexed web directory; only explicit native options reach this query."""
+    from fast_api import groups
+    from aiohttp import web
+    if kind not in ('solo','band','ensemble','all') or sort not in ('name','popular','count'):
+        raise web.HTTPBadRequest()
+    if initial and not re.fullmatch('[A-Z#]',initial):
+        raise web.HTTPBadRequest()
+    q=SimpleNamespace(tab='audio',mv_lang='',q=_norm(query),initial=initial,artist='',album='',
+                      year_filter=False,id='',work='',favorite=False,filters={},limit=count,start=start,
+                      order='asc' if sort=='name' else 'desc',sort=sort)
+    result=groups(db,q,'','artists',kind)
+    return [dict(id=r['name'],name=r['name'],initial=r['initial'],artist_type=r['artist_type'],
+                 count=r['count'],coverArt='mf-'+r['cover_id'] if r['cover_id'] else '')
+            for r in result['artists']]
 
 
 def _artists(db,query,initial,start,count,studio=False):
@@ -296,6 +319,21 @@ def attach(app,db,verify,send_stream,roles=None,writer=None):
         if _projected(writer):
             writer.execute("""CREATE INDEX IF NOT EXISTS xb_native_title
                               ON xb_song(tab,title COLLATE NOCASE,id)""")
+    directory_enabled=bool(editable and _projected(db) and db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='xb_artist_members' AND type='table'").fetchone())
+    def read_directory(fn,args,kwargs):
+        # The production handle is shared with playback. Keep expensive grouping
+        # off its event loop and never cross a thread with an SQLite connection.
+        from libdb import connect
+        with closing(connect(True)) as reader:
+            return fn(reader,*args,**kwargs)
+    async def run_read(valid,fn,*args,**kwargs):
+        if main:
+            data=await asyncio.to_thread(read_directory,fn,args,kwargs)
+        else:
+            data=fn(db,*args,**kwargs)
+        if not valid():raise web.HTTPUnauthorized()
+        return data
     sessions=_Sessions()
     authz={}
 
@@ -339,6 +377,7 @@ def attach(app,db,verify,send_stream,roles=None,writer=None):
         if await verify(req,user,pw) is not True:
             raise web.HTTPUnauthorized()
         issued=sessions.issue(user,req.remote)
+        if directory_enabled:issued['directoryFilters']=1
         if roles is not None:
             current=set(sessions.alive) | {entry[4] for entry in sessions.alive.values()}
             for key in set(authz)-current:authz.pop(key,None)
@@ -389,20 +428,30 @@ def attach(app,db,verify,send_stream,roles=None,writer=None):
         return response(with_stars(user,rows))
 
     async def artists(req):
-        auth(req)
+        _,valid=auth(req)
         start,count,query=page(req)
-        return response(dict(artists=_artists(db,query,value(req,'initial','',1),start,count,editable)))
+        initial=value(req,'initial','',1)
+        if directory_enabled and ('artist_type' in req.query or 'sort' in req.query):
+            rows=await run_read(valid,_directory,query,initial,start,count,
+                                value(req,'artist_type','solo'),value(req,'sort','popular'))
+        else:
+            rows=await run_read(valid,_artists,query,initial,start,count,editable)
+        return response(dict(artists=rows))
 
     async def genres(req):
         auth(req)
         return response(dict(genres=_genres(db,editable)))
 
     async def videos(req):
-        auth(req)
+        _,valid=auth(req)
         start,count,query=page(req)
         ident=value(req,'song')
+        lang=value(req,'mv_lang','',8)
+        if lang and (not directory_enabled or lang not in ('zh','en','other','unknown')):
+            raise web.HTTPBadRequest()
         match=one(ident) if ident else None
-        rows=[] if match and not match['artist'] else _rows(db,'video',start,count,query,match=match,studio=editable)
+        rows=[] if match and not match['artist'] else await run_read(
+            valid,_rows,'video',start,count,query,match=match,studio=editable,mv_lang=lang)
         return response(dict(videos=rows))
 
     async def video_stream(req):

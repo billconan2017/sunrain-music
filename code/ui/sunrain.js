@@ -3,14 +3,14 @@ import {icon as I} from './icons.js'
 import {sceneArt} from './scenes.js?v=113'
 import {createDeck} from './deck.js?v=115'
 import {mount} from './studio.js?v=117'
-import {accounts} from './accounts-ui.js?v=113'
+import {accounts} from './accounts-ui.js?v=117'
 
 const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)]
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const enc=encodeURIComponent
 const iconBtn=(ico,title,action)=>`<button class="i-btn" data-act="${action}" aria-label="${title}" title="${title}">${I(ico,18)}</button>`
-const brandName='曦宝music · Xibao Music'
-const brand=`<svg width="36" height="36" viewBox="0 0 38 38" fill="none" aria-hidden="true"><g stroke="currentColor" stroke-width="3.6" stroke-linecap="round"><path d="M4 20a15 15 0 1130 0M9 20a10 10 0 1120 0M14 20a5 5 0 1110 0M6 26h26M12 32h14"/></g></svg><span>曦宝music<small lang="en">Xibao Music</small></span>`
+const brandName='曦宝 Music · Xibao Music'
+const brand=`<svg width="36" height="36" viewBox="0 0 38 38" fill="none" aria-hidden="true"><g stroke="currentColor" stroke-width="3.6" stroke-linecap="round"><path d="M4 20a15 15 0 1130 0M9 20a10 10 0 1120 0M14 20a5 5 0 1110 0M6 26h26M12 32h14"/></g></svg><span>曦宝 Music<small lang="en">Xibao Music</small></span>`
 all('.logo').forEach(n=>n.innerHTML=brand)
 $('#posterArt').innerHTML=sceneArt('daily')
 for(const [s,n] of Object.entries({'#menu':'Menu','#back':'ChevronLeft','#forward':'ChevronRight','.finder span':'Search'}))$(s).innerHTML=I(n)

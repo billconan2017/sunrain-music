@@ -1,0 +1,54 @@
+name: Publish signed Xibao Music Android package
+on:
+  push:
+    branches: [main]
+    paths: ['android/releases/Xibao-Music-0.6.0.apk']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'billconan2017/xibao-music' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check signed package and publish Android 0.6.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=android/releases/Xibao-Music-0.6.0.apk
+          echo "a0c7c9627c9f6ee53df2656e8b9f3bec5524074d0b5393149377ddfabce778a3  $file" | sha256sum -c -
+          verify="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          "$verify" verify --verbose "$file"
+          tag=android-v0.6.0
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" "$file" --target "$GITHUB_SHA" --latest \
+              --title '曦宝 Music · Android 0.6.0' --notes-file android/releases/0.6.0.md
+          fi
+          mkdir -p "$RUNNER_TEMP/apk-audit"
+          gh release download "$tag" -p 'Xibao-Music-0.6.0.apk' -D "$RUNNER_TEMP/apk-audit"
+          cmp "$file" "$RUNNER_TEMP/apk-audit/Xibao-Music-0.6.0.apk"
+      - name: Align historical release titles and labels without breaking old links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tag in v0.3.4 v0.3.1 android-v0.3.2 android-v0.3.1 android-v0.3.0 android-v0.2.1; do
+            current="$(gh release view "$tag" --json name --jq .name)"
+            if [[ "$current" == 'Sunrain Music '* ]]; then
+              gh release edit "$tag" --title "${current/#Sunrain Music/曦宝 Music}"
+            fi
+          done
+          for id in 970734905 970638664 970463433 970036374; do
+            endpoint="repos/$GITHUB_REPOSITORY/releases/assets/$id"
+            name="$(gh api "$endpoint" --jq .name)"
+            if [[ "$name" == Sunrain-Music-*.apk ]]; then
+              gh api -X PATCH "$endpoint" -f name="$name" -f label="Xibao-Music-${name#Sunrain-Music-}" --silent
+            fi
+          done

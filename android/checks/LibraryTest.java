@@ -184,6 +184,22 @@ public final class LibraryTest {
         check(page.get(0).art.equals("al-a") && page.get(0).favorite && page.get(0).composer.equals("丙"));
         check(page.get(1).art.equals("mf-b") && !page.get(1).favorite);
         mediaTests(api,page.get(0));
+        check(!api.directoryFilters());
+        payload=new JSONObject().put("username",NAME).put("subsonicSalt","abc")
+                .put("subsonicToken","def").put("token","unneeded").put("directoryFilters",1).toString();
+        Library modern=Library.login(SERVER,NAME,PASS);
+        check(modern.directoryFilters());
+        payload="{\"artists\":[{\"id\":\"band\",\"name\":\"Band\",\"artist_type\":\"band\"}]}";
+        check(modern.browse(ARTISTS,"",0,"","","B","band","name","en").get(0).artistGroup.equals("band"));
+        check(query.equals("title=&_start=0&_end=60&initial=B&artist_type=band&sort=name"));
+        modern.browse(ARTISTS,"",60);
+        check(query.endsWith("&artist_type=solo&sort=popular"));
+        payload="{\"videos\":[]}";
+        modern.browse(VIDEOS,"",60,"","","B","ensemble","name","en");
+        check(query.equals("title=&_start=60&_end=120&mv_lang=en"));
+        check(new Library.Item(new JSONObject().put("id","01").put("bitRate",320),true).bitRate==320);
+        modern.close();
+        check(!modern.directoryFilters());
         payload="[]";
         api.browse(TRACKS,"a+b&c",60);
         check(query.endsWith("_start=60&_end=120&title=a%2Bb%26c"));

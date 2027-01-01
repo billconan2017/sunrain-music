@@ -143,4 +143,16 @@
     <string name="renew_prompt">Verify your account to browse artists and videos. Tap to enter your password.</string>
     <string name="server_update">Update your server to use this feature.</string>
     <string name="permission_denied">This account cannot access this content.</string>
+    <string name="all_items">All</string>
+    <string name="artists_solo">Solo</string>
+    <string name="artists_band">Bands</string>
+    <string name="artists_group">Ensembles</string>
+    <string name="artist_popular">Featured</string>
+    <string name="artist_order">Artist order</string>
+    <string name="artist_name">A–Z</string>
+    <string name="artist_total">Track count</string>
+    <string name="mv_chinese">Chinese</string>
+    <string name="mv_english">English</string>
+    <string name="mv_other">Other</string>
+    <string name="mv_unknown">Unclear</string>
 </resources>
