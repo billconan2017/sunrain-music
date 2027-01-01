@@ -28,6 +28,30 @@ public final class MainActivity extends Activity {
     static final int FILL=MATCH_PARENT, WRAP=WRAP_CONTENT;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService requests = Executors.newFixedThreadPool(3);
+    private static final ExecutorService revocations=Executors.newSingleThreadExecutor();
+    private static void flushLogouts(Context app) {
+        revocations.execute(() -> {
+            for (Map.Entry<String,String> row:Vault.pendingLogouts(app).entrySet()) {
+                try {
+                    Library.logout(row.getValue(),row.getKey());
+                    Vault.finishLogout(app,row.getKey());
+                } catch (Exception retryLater) {
+                    if (Library.expired(retryLater)) Vault.finishLogout(app,row.getKey());
+                }
+            }
+        });
+    }
+    private static void forgetDevice(Context app,Library previous) {
+        String handle=previous.deviceToken();
+        if (handle==null) return;
+        if (Vault.queueLogout(app,previous.base,handle)) flushLogouts(app);
+        else {
+            String base=previous.base;
+            revocations.execute(() -> {
+                try { Library.logout(base,handle); } catch (Exception unavailable) { /* Device storage unavailable. */ }
+            });
+        }
+    }
     private final ExecutorService images = Executors.newFixedThreadPool(2,work -> new Thread(() -> {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         work.run();
@@ -217,6 +241,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onStart() {
         super.onStart();
+        flushLogouts(getApplicationContext());
         active = true;
         if (tv && home!=null) refresh();
         scheduleCovers();
@@ -612,6 +637,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             for (View field:controls) field.setEnabled(false);
+            boolean rememberDevice=remember.isChecked();
             submit.setText(s(R.string.connecting));
             requests.execute(() -> {
                 try {
@@ -625,22 +651,26 @@ public final class MainActivity extends Activity {
                         });
                         return;
                     }
-                    Library loggedIn = Library.login(base,user,secret);
-                    post(() -> {
-                        if (music==null || api!=null || !scroll.isAttachedToWindow()) return;
+                    Library loggedIn = Library.login(base,user,secret,rememberDevice);
+                    ui.post(() -> {
+                        if (isDestroyed() || isFinishing() || music==null || api!=null || !scroll.isAttachedToWindow()) {
+                            forgetDevice(getApplicationContext(),loggedIn);
+                            return;
+                        }
                         password.setText("");
                         if (loggedIn.base.equals(resumeServer) && loggedIn.user.equals(resumeUser))
                             loggedIn.bookmark=resumeAfterLogin;
                         resumeAfterLogin=null;
                         resumeServer=resumeUser="";
                         Vault.rememberServer(this,loggedIn.base);
-                        if (remember.isChecked()) {
+                        if (rememberDevice) {
                             try {
                                 Vault.save(this,loggedIn);
                                 if (loggedIn.bookmark!=null) Vault.remember(this,loggedIn,loggedIn.bookmark);
                             }
                             catch (Exception e) { Vault.clear(this); toast(s(R.string.no_storage)); }
                         } else Vault.clear(this);
+                        flushLogouts(getApplicationContext());
                         library(loggedIn);
                     });
                 } catch (Exception ex) {
@@ -705,6 +735,7 @@ public final class MainActivity extends Activity {
         if (video!=null) video.dismiss();
         setAction(null);
         api=null;
+        forgetDevice(getApplicationContext(),previous);
         previous.close();
         music.end();
         music.setLibrary(null);
@@ -806,13 +837,25 @@ public final class MainActivity extends Activity {
             ok.setEnabled(false);
             requests.execute(() -> {
                 try {
-                    server.authorize(password);
-                    post(() -> {
-                        if (api!=server || !dialog.isShowing()) return;
+                    Library fresh=Library.login(server.base,server.user,password,server.storageId!=null);
+                    ui.post(() -> {
+                        if (isDestroyed() || isFinishing() || api!=server || !dialog.isShowing()) {
+                            forgetDevice(getApplicationContext(),fresh);
+                            return;
+                        }
+                        try { server.acceptVerification(fresh); }
+                        catch (Library.Error invalid) {
+                            forgetDevice(getApplicationContext(),fresh);
+                            note.setTextColor(ERR);
+                            note.setText(problem(invalid));
+                            secret.setEnabled(true);
+                            ok.setEnabled(true);
+                            return;
+                        }
                         if (server.storageId!=null) try {
                             Vault.save(this,server);
                             Vault.remember(this,server,server.bookmark);
-                        } catch (Exception ignored) { toast(s(R.string.no_storage)); }
+                        } catch (Exception ignored) { Vault.clear(this); toast(s(R.string.no_storage)); }
                         dialog.dismiss();
                         updateGenre();
                         if (music!=null && music.browser!=null) music.browser.refresh();

@@ -9,6 +9,7 @@ $testFiles=(Get-ChildItem -Path "$PSScriptRoot\checks" -Filter '*.java').FullNam
 $core=@("Library","Lyrics","RangeStore","RangeReader","TvPolicy","VideoSession") | ForEach-Object { "$PSScriptRoot\src\cn\sunrain\music\$_.java" }
 & "$Jdk\bin\javac.exe" -encoding UTF-8 -cp $cp -d $target $testFiles $core
 & "$Jdk\bin\java.exe" "-Dsunrain.testRoot=$PSScriptRoot\build" -cp $cp cn.sunrain.music.LibraryTest
+& "$Jdk\bin\java.exe" -cp $cp cn.sunrain.music.SessionTest
 & "$PSScriptRoot\checks\Translations.ps1"
 
 # Static checks for Android-only entry points that the JVM mock cannot launch.

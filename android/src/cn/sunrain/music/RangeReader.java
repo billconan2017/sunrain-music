@@ -13,8 +13,7 @@ final class RangeReader implements Closeable {
     private final Library library;
     private final Library.Item item;
     private final RangeStore store;
-    private final URL endpoint;
-    private final String bearer;
+    private final boolean video;
     private final byte[] block;
     private volatile boolean closed;
     private volatile boolean rejected;
@@ -23,17 +22,16 @@ final class RangeReader implements Closeable {
     private long size=-1,offset=-1;
     private String prefix,version;
     RangeReader(Library library,Library.Item item,RangeStore store) throws IOException {
-        boolean video=item.kind==Library.Section.VIDEOS;
+        video=item.kind==Library.Section.VIDEOS;
         this.library=library;
         this.item=item;
         this.store=store;
-        bearer=video?library.videoBearer():null;
-        endpoint=new URL(video?library.videoStream(item):library.stream(item,false));
+        if (video) library.videoBearer();
         block=new byte[video?1024*1024:512*1024];
     }
     private void check() throws IOException {
         if (closed || library.closed() || Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
-        if (bearer!=null && !library.nativeAccess()) throw new Library.Error(Library.Issue.EXPIRED);
+        if (video && !library.nativeAccess()) throw new Library.Error(Library.Issue.EXPIRED);
     }
     private static String key(String input) {
         try {
@@ -43,6 +41,18 @@ final class RangeReader implements Closeable {
     }
     private void fetch(long start,int count) throws IOException {
         check();
+        try {
+            library.authorized(() -> { readRange(start,count); return null; });
+        } catch (Library.Error failed) {
+            rejected=Library.expired(failed);
+            throw failed;
+        } catch (IOException e) { throw e; }
+        catch (Exception e) { throw new IOException(e); }
+    }
+    private void readRange(long start,int count) throws IOException {
+        check();
+        String bearer=video?library.videoBearer():null;
+        URL endpoint=new URL(video?library.videoStream(item):library.stream(item,false));
         HttpURLConnection c=(HttpURLConnection)endpoint.openConnection();
         active=c;
         try {
@@ -56,9 +66,8 @@ final class RangeReader implements Closeable {
             if (bearer!=null) c.setRequestProperty("X-ND-Authorization","Bearer "+bearer);
             int code=c.getResponseCode();
             if (code==401 || (code==403 && bearer==null)) {
-                rejected=true;
                 library.expire(bearer);
-                throw new Library.Error(Library.Issue.EXPIRED);
+                throw new Library.Error(Library.Issue.EXPIRED,code);
             }
             if (code!=206) throw new Library.Error(Library.Issue.HTTP,code);
             Matcher m=CONTENT_RANGE.matcher(String.valueOf(c.getHeaderField("Content-Range")));

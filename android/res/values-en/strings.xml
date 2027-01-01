@@ -34,10 +34,10 @@
     <string name="request_failed">Unable to submit. Check the server address and version.</string>
     <string name="connecting">Connecting…</string>
     <string name="no_storage">Encrypted storage is unavailable. You will need to sign in again later.</string>
-    <string name="http_warning">HTTP sends passwords in plain text. Use it only on a trusted local network.</string>
-    <string name="https_hint">Use HTTPS for remote access. If you stay signed in, your playback credentials are encrypted on this device.</string>
+    <string name="http_warning">HTTP sends passwords and device credentials in plain text. Only use it on a trusted network and stay signed in on your own device.</string>
+    <string name="https_hint">Staying signed in encrypts browsing and playback credentials on this device and renews them automatically. Your password is never stored.</string>
     <string name="logout_title">Sign out?</string>
-    <string name="logout_note">Playback will stop. Your account, credentials and media cache will be cleared. The server address will stay on this device.</string>
+    <string name="logout_note">Stop playback, revoke access on this device and clear its account and media cache. Keep the server address and other devices signed in.</string>
     <string name="cancel">Cancel</string>
     <string name="logout">Sign out</string>
     <string name="no_browser">Install a browser to open Studio.</string>
@@ -175,7 +175,7 @@
     <string name="cache_off">Off</string>
     <string name="cache_note">Only requested parts are cached. Older parts are removed first. Writes stop when storage is low. Playback requires online access verification.</string>
     <string name="renew">Verify account</string>
-    <string name="renew_prompt">Verify your account to browse artists and videos. Tap to enter your password.</string>
+    <string name="renew_prompt">Tap to verify your account and enable browsing for this session.</string>
     <string name="server_update">Update your server to use this feature.</string>
     <string name="permission_denied">This account cannot access this content.</string>
     <string name="all_items">All</string>

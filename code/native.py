@@ -72,7 +72,7 @@ class _Sessions:
     def __init__(self):
         self.alive={}
 
-    def issue(self,user,addr):
+    def issue(self,user,addr,device=None):
         now=time.monotonic()
         for token, row in list(self.alive.items()):
             if now>=row[0]:
@@ -80,8 +80,15 @@ class _Sessions:
         while len(self.alive)>=48:
             self.alive.pop(next(iter(self.alive)))
         salt,rest,bearer=secrets.token_hex(16),secrets.token_hex(32),secrets.token_hex(32)
-        self.alive[rest]=(now+_TTL,user,addr,salt,bearer)
+        self.alive[rest]=(now+_TTL,user,addr,salt,bearer,device)
         return dict(username=user,subsonicSalt=salt,subsonicToken=rest,token=bearer)
+
+    def revoke_device(self,digest):
+        if digest is None:
+            return
+        for token,row in list(self.alive.items()):
+            if row[5]==digest:
+                del self.alive[token]
 
     def lookup(self,req,rest):
         row=None

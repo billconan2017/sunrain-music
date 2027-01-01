@@ -34,10 +34,10 @@
     <string name="request_failed">未能提交申请，请检查服务器地址和版本。</string>
     <string name="connecting">正在连接…</string>
     <string name="no_storage">本机无法加密保存，本次登录仅临时有效</string>
-    <string name="http_warning">HTTP 会明文传输密码，请仅在可信内网使用。</string>
-    <string name="https_hint">远程连接请使用 HTTPS。保持登录时，播放凭据会加密保存在本机。</string>
+    <string name="http_warning">HTTP 会明文传输密码和设备凭据，仅限可信内网使用。请只在自己的设备上勾选保持登录。</string>
+    <string name="https_hint">保持登录会在本机加密保存播放和浏览授权，并在需要时自动续期。不会保存密码。</string>
     <string name="logout_title">退出当前账号？</string>
-    <string name="logout_note">将停止播放，清除账号、登录凭据和歌曲、MV 缓存。下次登录保留服务器地址。</string>
+    <string name="logout_note">将停止播放，撤销本机授权并清除账号和媒体缓存。保留服务器地址，其他设备保持登录。</string>
     <string name="cancel">取消</string>
     <string name="logout">退出登录</string>
     <string name="no_browser">请安装浏览器后再打开管理页</string>
@@ -175,7 +175,7 @@
     <string name="cache_off">关闭缓存</string>
     <string name="cache_note">只缓存播放过的片段。超出上限会优先清理最久未播放的片段。空间不足时暂停写入。再次播放需要联网验证账号。</string>
     <string name="renew">重新验证账号</string>
-    <string name="renew_prompt">浏览歌手和 MV 需要重新验证账号，点此输入密码。</string>
+    <string name="renew_prompt">当前登录缺少浏览授权，点此验证账号。</string>
     <string name="server_update">当前服务器不支持此功能，请先更新服务器。</string>
     <string name="permission_denied">当前账号无权访问此内容。</string>
     <string name="all_items">全部</string>

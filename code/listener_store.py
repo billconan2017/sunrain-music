@@ -219,7 +219,7 @@ class ListenerStore:
             if req.get('native_ack'):
                 return web.json_response(dict(ok=True))
         fav=[r[0] for r in db.execute('SELECT id FROM favorites WHERE user=? ORDER BY rowid DESC',(user,))]
-        recent=[r[0] for r in db.execute('SELECT id FROM history WHERE user=? ORDER BY at DESC LIMIT 200',(user,))]
+        recent=[r[0] for r in db.execute('SELECT id FROM history WHERE user=? ORDER BY at DESC,rowid DESC LIMIT 200',(user,))]
         lists=[dict(id=n,name=name,ids=[r[0] for r in db.execute(
                'SELECT track FROM list_tracks WHERE list_id=? ORDER BY rowid',(n,))])
                for n,name in db.execute('SELECT list_id,name FROM lists WHERE owner=? ORDER BY list_id',(user,))]

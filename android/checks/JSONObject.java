@@ -9,7 +9,8 @@ public final class JSONObject {
     public JSONObject(String json) { this(JsonParser.parseString(json).getAsJsonObject()); }
     JSONObject(JsonObject json) { value = json; }
     public JSONObject put(String key, Object data) {
-        if (data instanceof Number) value.addProperty(key,(Number)data);
+        if (data instanceof Boolean) value.addProperty(key,(Boolean)data);
+        else if (data instanceof Number) value.addProperty(key,(Number)data);
         else value.addProperty(key, (String)data);
         return this;
     }

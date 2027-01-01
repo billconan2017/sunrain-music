@@ -305,7 +305,8 @@ public final class PlaybackService extends Service {
                 return false;
             });
             MediaCache disk=MediaCache.get(this);
-            if (!mp3 && !direct && disk.audio.limit()>0) {
+            // Keep the renewable range transport even when disk caching is off.
+            if (!mp3 && !direct && (disk.audio.limit()>0 || library.deviceToken()!=null)) {
                 MediaCache.Source stream=disk.open(library,current);
                 source=stream;
                 armTimeout();
@@ -324,6 +325,9 @@ public final class PlaybackService extends Service {
                         main.post(() -> {
                             if (p!=player) return;
                             if (Library.expired(ex)) expiredStream();
+                            else if (library.deviceToken()!=null && (ex instanceof java.io.IOException) &&
+                                    (!(ex instanceof Library.Error) || ((Library.Error)ex).code>=500))
+                                retryNetwork();
                             else fallback();
                         });
                     }
@@ -376,7 +380,10 @@ public final class PlaybackService extends Service {
     }
     private void networkFailure() {
         if (source!=null && source.rejected()) { expiredStream(); return; }
-        if (source!=null && !ready && wantPlay) { fallback(); return; }
+        if (source!=null && !ready && wantPlay && library.deviceToken()==null) { fallback(); return; }
+        retryNetwork();
+    }
+    private void retryNetwork() {
         releasePlayer();
         if (!wantPlay || attempts>=3 || (converted && resumePoint>0)) { failClosed(); return; }
         buffering=true;
@@ -407,6 +414,7 @@ public final class PlaybackService extends Service {
         if (player == null) {
             if (recovering()) return;
             attempts=0;
+            if (library.deviceToken()!=null) direct=false;
             if (converted) resumePoint=0;
             prepare(converted);
             return;

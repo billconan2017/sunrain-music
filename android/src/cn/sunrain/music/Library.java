@@ -21,26 +21,51 @@ final class Library {
     final String base, user;
     private String salt,token;
     private volatile String webToken;
+    // This handle is sent only to the issuing server's device endpoints.
+    private volatile String device;
+    private volatile long expiresAt;
+    private volatile boolean revoked;
+    private final Object renewal=new Object();
+    volatile Runnable onSessionChanged;
+    String deviceToken() { return device; }
     private volatile long authRevision;
     long authRevision() { return authRevision; }
-    private volatile boolean serverSorted, hasDirectoryFilters;
+    private volatile boolean serverSorted, hasDirectoryFilters, restOnlyPaging;
     boolean directoryFilters() { return nativeAccess() && hasDirectoryFilters; }
     private final Set<String> reports=java.util.Collections.synchronizedSet(new HashSet<>());
     boolean nativeAccess() { return !closed && webToken!=null; }
     boolean closed() { return closed; }
     void authorize(String password) throws Exception {
-        Library fresh=login(base,user,password);
+        acceptVerification(login(base,user,password,storageId!=null));
+    }
+    void acceptVerification(Library fresh) throws Error {
+        adopt(fresh,fresh.device);
+    }
+    private void adopt(Library fresh,String handle) throws Error {
         synchronized (this) {
-            if (closed || !user.equals(fresh.user) || !fresh.nativeAccess()) throw new Error(Issue.SESSION);
+            if (closed || !base.equals(fresh.base) || !user.equals(fresh.user) || !fresh.nativeAccess())
+                throw new Error(Issue.SESSION);
             salt=fresh.salt;
             token=fresh.token;
             hasDirectoryFilters=fresh.hasDirectoryFilters;
+            restOnlyPaging=false;
             webToken=fresh.webToken;
+            expiresAt=fresh.expiresAt;
+            revoked=false;
+            device=handle;
             authRevision++;
         }
     }
-    synchronized void expire(String previous) {
-        if (previous!=null && previous.equals(webToken)) webToken=null;
+    private void changed() {
+        Runnable save=onSessionChanged;
+        if (save!=null && !closed) save.run();
+    }
+    void expire(String previous) {
+        synchronized (this) {
+            if (previous==null || !previous.equals(webToken) || device!=null) return;
+            webToken=null;
+        }
+        changed();
     }
     boolean reported(String id) { return reports.contains(id); }
     private volatile boolean closed;
@@ -103,16 +128,31 @@ final class Library {
         if (user.isEmpty() || salt.isEmpty() || token.isEmpty()) throw new Error(Issue.SESSION);
     }
     static Library login(String endpoint, String name, String password) throws Exception {
+        return login(endpoint,name,password,false);
+    }
+    static Library login(String endpoint, String name, String password, boolean remember) throws Exception {
         String base = address(endpoint);
         if (name.isEmpty() || password.isEmpty()) throw new Error(Issue.EMPTY_LOGIN);
         JSONObject body = new JSONObject().put("username",name).put("password",password);
+        if (remember) body.put("remember",true);
         JSONObject logged = json(base+"/auth/login", body);
+        Library result=issued(base,logged);
+        if (remember && result.nativeAccess()) result.device=deviceHandle(logged);
+        return result;
+    }
+    private static String deviceHandle(JSONObject o) {
+        Object value=o.opt("deviceToken");
+        return value instanceof String && ((String)value).matches("[0-9a-f]{64}")?(String)value:null;
+    }
+    private static String bearer(Object value) {
+        return value instanceof String && ((String)value).matches("[a-zA-Z0-9_.-]{1,4096}")?(String)value:null;
+    }
+    private static Library issued(String base,JSONObject logged) throws Exception {
         Library result = new Library(base,logged);
         result.hasDirectoryFilters=logged.optInt("directoryFilters",0)==1;
-        // Native title pagination requires the web bearer. Never persist it or send it to /rest.
-        Object jwt=logged.opt("token");
-        if (jwt instanceof String && ((String)jwt).matches("[a-zA-Z0-9_.-]+"))
-            result.webToken=(String)jwt;
+        result.webToken=bearer(logged.opt("token"));
+        int seconds=logged.optInt("expiresIn",21600);
+        result.expiresAt=System.currentTimeMillis()+1000L*Math.max(1,Math.min(seconds,86400));
         return result;
     }
     static void register(String endpoint,String name,String password) throws Exception {
@@ -135,6 +175,88 @@ final class Library {
     synchronized JSONObject session() throws Exception {
         return new JSONObject().put("base",base).put("username",user)
             .put("subsonicSalt",salt).put("subsonicToken",token);
+    }
+    // Used only inside the encrypted Vault, never as a network request.
+    synchronized JSONObject persistedSession() throws Exception {
+        if (closed) throw new Error(Issue.SESSION);
+        JSONObject saved=session().put("directoryFilters",hasDirectoryFilters?1:0)
+                .put("expiresAt",expiresAt).put("revoked",revoked?1:0);
+        if (webToken!=null) saved.put("webToken",webToken);
+        if (device!=null) saved.put("deviceToken",device);
+        return saved;
+    }
+    static Library restore(JSONObject o) throws Exception {
+        Library saved=new Library(o.getString("base"),o);
+        saved.revoked=o.optInt("revoked",0)==1;
+        if (!saved.revoked) {
+            saved.webToken=bearer(o.opt("webToken"));
+            saved.hasDirectoryFilters=o.optInt("directoryFilters",0)==1;
+            if (saved.webToken!=null) saved.device=deviceHandle(o);
+            Object expiry=o.opt("expiresAt");
+            if (expiry instanceof Number) saved.expiresAt=((Number)expiry).longValue();
+        }
+        return saved;
+    }
+    static void logout(String server,String handle) throws Exception {
+        deviceRequest(address(server),handle,false);
+    }
+    private static JSONObject deviceRequest(String server,String handle,boolean refresh) throws Exception {
+        if (handle==null || !handle.matches("[0-9a-f]{64}")) throw new Error(Issue.SESSION);
+        byte[] data=read(server+(refresh?"/auth/refresh":"/auth/logout"),new JSONObject(),16384,null,null,handle);
+        return new JSONObject(new String(data,StandardCharsets.UTF_8));
+    }
+    // Only workers may enter this path. Never hold the library monitor over
+    // I/O. One refresh serves concurrent requests made with the old revision.
+    private void refresh(long revision) throws Exception {
+        synchronized (renewal) {
+            if (closed || revoked) throw new Error(Issue.EXPIRED,401);
+            if (revision!=authRevision) return;
+            String handle=device;
+            if (handle==null) throw new Error(Issue.EXPIRED,401);
+            Library fresh;
+            try {
+                fresh=issued(base,deviceRequest(base,handle,true));
+            } catch (Error e) {
+                if (e.issue==Issue.EXPIRED && e.code==401) {
+                    synchronized (this) {
+                        if (closed || revision!=authRevision) return;
+                        webToken=device=null;
+                        revoked=true;
+                        index=null;
+                    }
+                    changed();
+                }
+                throw e;
+            }
+            synchronized (this) {
+                if (closed) throw new Error(Issue.EXPIRED);
+                if (revision!=authRevision) return;
+                adopt(fresh,handle);
+            }
+            changed();
+        }
+    }
+    interface Operation<T> { T run() throws Exception; }
+    <T> T authorized(Operation<T> op) throws Exception {
+        if (closed || revoked) throw new Error(Issue.EXPIRED,401);
+        long before=authRevision;
+        if (device!=null && System.currentTimeMillis()+90000>=expiresAt) refresh(before);
+        long used=authRevision;
+        try { return op.run(); }
+        catch (Error e) {
+            // Retry only a definitive authentication rejection. An unavailable
+            // server, a denied action, or an ambiguous write is never replayed.
+            if (device!=null && e.code==403) throw new Error(Issue.HTTP,403);
+            if (e.issue!=Issue.EXPIRED || device==null || closed ||
+                    (e.code!=401 && e.code!=40 && e.code!=41)) throw e;
+            refresh(used);
+            if (closed || revoked) throw new Error(Issue.EXPIRED,401);
+            try { return op.run(); }
+            catch (Error retry) {
+                if (retry.issue==Issue.EXPIRED && device!=null) throw new Error(Issue.HTTP,retry.code);
+                throw retry;
+            }
+        }
     }
     private static byte[] read(String address, JSONObject body, int limit) throws Exception {
         return read(address,body,limit,null);
@@ -167,7 +289,10 @@ final class Library {
         return read(address,body,limit,bearer,null);
     }
     private static byte[] read(String address, JSONObject body, int limit, String bearer, String origin) throws Exception {
-        BrowseRequest page=BrowseRequest.owner.get();
+        return read(address,body,limit,bearer,origin,null);
+    }
+    private static byte[] read(String address,JSONObject body,int limit,String bearer,String origin,String device) throws Exception {
+        BrowseRequest page=device==null?BrowseRequest.owner.get():null;
         if (page!=null) page.check();
         HttpURLConnection c = (HttpURLConnection)new URL(address).openConnection();
         c.setConnectTimeout(6500);
@@ -176,6 +301,7 @@ final class Library {
         c.setUseCaches(false);
         if (origin!=null) c.setRequestProperty("Origin",origin);
         if (bearer!=null) c.setRequestProperty("X-ND-Authorization","Bearer "+bearer);
+        if (device!=null) c.setRequestProperty("X-Xibao-Device",device);
         try {
             if (page!=null) { page.active=c; page.check(); }
             if (body != null) {
@@ -188,6 +314,8 @@ final class Library {
             }
             int code = c.getResponseCode();
             if (page!=null) page.check();
+            if (device!=null && code!=200)
+                throw new Error(code==401?Issue.EXPIRED:Issue.HTTP,code);
             if (origin!=null && code!=200) {
                 if (code==409) throw new Error(Issue.REQUEST_TAKEN);
                 if (code==429) throw new Error(Issue.REQUEST_LIMIT);
@@ -228,7 +356,9 @@ final class Library {
         return s.toString();
     }
     private JSONObject api(String method, String... params) throws Exception {
-        if (closed) throw new Error(Issue.EXPIRED);
+        return authorized(() -> rest(method,params));
+    }
+    private JSONObject rest(String method,String... params) throws Exception {
         JSONObject reply = json(url(method,params),null).getJSONObject("subsonic-response");
         if (!"ok".equals(reply.getString("status"))) {
             int code = reply.getJSONObject("error").optInt("code");
@@ -341,15 +471,22 @@ final class Library {
         });
     }
     void refreshIndex() { index=null; }
-    synchronized void close() { closed=true; webToken=null; index=null; reports.clear(); }
+    synchronized void close() {
+        closed=true; webToken=device=null; onSessionChanged=null; index=null; reports.clear();
+    }
     private JSONObject studio(String route,JSONObject body) throws Exception {
+        return authorized(() -> {
+            // The personal summary may include many thousands of track IDs.
+            int limit=body==null && route.equals("mine") ? 12*1024*1024 : 1024*1024;
+            byte[] data=web(base+"/studio/api/"+route,body,limit);
+            return new JSONObject(new String(data,StandardCharsets.UTF_8));
+        });
+    }
+    private byte[] web(String route,JSONObject body,int limit) throws Exception {
         String bearer=webToken;
         if (closed || bearer==null) throw new Error(Issue.EXPIRED);
         try {
-            // The personal summary may include many thousands of track IDs.
-            int limit=body==null && route.equals("mine") ? 12*1024*1024 : 1024*1024;
-            byte[] data=read(base+"/studio/api/"+route,body,limit,bearer);
-            return new JSONObject(new String(data,StandardCharsets.UTF_8));
+            return read(route,body,limit,bearer);
         } catch (Error error) {
             if (error.issue==Issue.EXPIRED) expire(bearer);
             throw error;
@@ -535,18 +672,22 @@ final class Library {
             sort(liked);
             return liked;
         }
-        String bearer=webToken;
-        if (bearer!=null) {
+        if (restOnlyPaging && (!artist.isEmpty() || !genre.isEmpty())) throw new Error(Issue.HTTP,404);
+        if (webToken!=null && !restOnlyPaging) {
             String endpoint=base+"/api/song?_sort=title&_order=ASC&missing=false&_start="+offset+"&_end="+(offset+PAGE)
                     +(query.isEmpty()?"":"&title="+enc(query))
                     +(genre.isEmpty()?"":"&sunrainGenre="+enc(genre))
                     +(artist.isEmpty()?"":"&sunrainArtist="+enc(artist));
             try {
-                String body=new String(read(endpoint,null,12*1024*1024,bearer),StandardCharsets.UTF_8);
+                String body=new String(authorized(() -> web(endpoint,null,12*1024*1024)),StandardCharsets.UTF_8);
                 return parse(new JSONArray(body),true);
             } catch (Error e) {
                 if (e.issue!=Issue.EXPIRED && e.code!=404 && e.code!=405) throw e;
-                expire(bearer);
+                if (revoked || device!=null && e.issue==Issue.EXPIRED) throw e;
+                if (e.code==404 || e.code==405) {
+                    restOnlyPaging=true;
+                    if (!artist.isEmpty() || !genre.isEmpty()) throw e;
+                }
                 // Do not splice two incompatible sort orders into a single list.
                 if (!artist.isEmpty()) throw new Error(Issue.EXPIRED);
                 if (offset>0 || !genre.isEmpty()) throw new Error(Issue.REFRESH);
@@ -574,7 +715,7 @@ final class Library {
     Bitmap cover(Item item, int px) throws Exception {
         if (closed) return null;
         if (item.art.isEmpty()) return null;
-        byte[] data = read(url("getCoverArt","id",item.art,"size",Integer.toString(px),"square","true"),null,6*1024*1024);
+        byte[] data = authorized(() -> read(url("getCoverArt","id",item.art,"size",Integer.toString(px),"square","true"),null,6*1024*1024));
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(data,0,data.length,o);

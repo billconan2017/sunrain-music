@@ -86,6 +86,10 @@ class Mobile(unittest.IsolatedAsyncioTestCase):
         for key in (first,second):
             await self.request(path,a,dict(action='add',list=target,id=key))
             await self.request(path,a,dict(action='played',id=key))
+        # A clock tick may cover more than one play. Both clients must break
+        # ties by insertion order, including after a session refresh.
+        self.w.execute('UPDATE history SET at=1 WHERE user=?',('listener',))
+        self.w.commit()
         data=await self.request(path,a,view='list',list=str(target))
         self.assertEqual([s['starred'] for s in data['songs']],[True,False])
         self.assertEqual((await self.request(path,a,view='recent',_start='0',_end='1'))['songs'][0]['id'],second)

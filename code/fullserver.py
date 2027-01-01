@@ -88,7 +88,8 @@ def build():
         if req.headers.get('Origin',ORIGIN)!=ORIGIN or req.headers.get('Sec-Fetch-Site')=='cross-site':
             raise web.HTTPForbidden()
         if req.headers.get('Referer') and not req.headers['Referer'].startswith(ORIGIN+'/'):raise web.HTTPForbidden()
-        is_native=req.path.startswith(('/rest/','/studio/api/')) or req.path in ('/api/song','/auth/login')
+        is_native=req.path.startswith(('/rest/','/studio/api/')) or req.path in (
+            '/api/song','/auth/login','/auth/refresh','/auth/logout')
         if not is_native:
             if req.method=='POST':
                 if req.headers.get('Origin')!=ORIGIN or req.content_type!='application/json':raise web.HTTPForbidden()
@@ -331,7 +332,9 @@ def build():
         app.router.add_post('/api/'+path,func)
     if os.environ.get('LAB_NATIVE')=='1':
         import mobile_routes
-        mobile_routes.attach(app,db,verify,send_stream,roles=role if STUDIO else None,writer=writer,store=store)
+        device_db=store.registrations.path.with_name('device_sessions.sqlite3') if store else None
+        mobile_routes.attach(app,db,verify,send_stream,roles=role if STUDIO else None,
+                             writer=writer,store=store,device_db=device_db)
     return app
 if __name__=='__main__':
     guard()

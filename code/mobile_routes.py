@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Shared authenticated mobile routes. Keep the core media reader independent."""
-import asyncio,json,re,time
+import asyncio,json,re,secrets,sqlite3,time
 from collections import OrderedDict
 from contextlib import closing
 import native
 from artist_identity import artist_label
+from device_sessions import DeviceSessions, fingerprint
 
 
 def _folders(db,studio):
@@ -72,7 +73,7 @@ def _personal(db,user,view,target,start,count):
     return dict(songs=[items[k] for k in page if k in items],total=len(ids))
 
 
-def attach(app,db,verify,send_stream,roles=None,writer=None,store=None):
+def attach(app,db,verify,send_stream,roles=None,writer=None,store=None,device_db=None):
     """Mount the exact Android endpoints. The parent handles Host/origin checks."""
     from aiohttp import web
     # Only this lab's read-only connection (or the synthetic test fixture).
@@ -137,6 +138,10 @@ def attach(app,db,verify,send_stream,roles=None,writer=None,store=None):
             return rows
     sessions=native._Sessions()
     authz={}
+    devices=(DeviceSessions(device_db) if editable and store is not None and device_db is not None else None)
+    # Serialize a grant lookup and the corresponding short-session issue with
+    # logout, so a delayed refresh cannot mint credentials after a revocation.
+    device_lock=asyncio.Lock()
 
     def response(data):
         return web.json_response(data,headers=native._HEADERS)
@@ -161,6 +166,35 @@ def attach(app,db,verify,send_stream,roles=None,writer=None,store=None):
         if not valid():raise web.HTTPUnauthorized()
         return user,valid
 
+    def prune_roles():
+        current=set(sessions.alive) | {entry[4] for entry in sessions.alive.values()}
+        for key in set(authz)-current:authz.pop(key,None)
+
+    def issue(req,user,digest=None):
+        issued=sessions.issue(user,req.remote,digest)
+        if directory_enabled:issued['directoryFilters']=1
+        if digest is not None:issued['expiresIn']=native._TTL
+        if roles is not None:
+            prune_roles()
+            for key in ('token','subsonicToken'):authz[issued[key]]=roles(user)
+        return issued
+
+    def account(user):
+        # Also bind to this instance of the user: a new account can have
+        # the same name and initial revision after rebuilding a library.
+        row=writer.execute("""SELECT admin,revision,salt FROM listeners
+                              WHERE user=? COLLATE BINARY AND enabled=1""",(user,)).fetchone()
+        if row and roles(user)==(bool(row[0]),row[1]):
+            return user,row[0],row[1],fingerprint(row[2])
+        return None
+
+    async def device_io(operation,*args):
+        try:
+            return await asyncio.to_thread(operation,*args)
+        except (OSError,sqlite3.Error):
+            # A temporary failure must never tell the phone to erase its grant.
+            raise web.HTTPServiceUnavailable() from None
+
     async def login(req):
         allow(req)
         if req.content_type!='application/json':
@@ -177,13 +211,57 @@ def attach(app,db,verify,send_stream,roles=None,writer=None,store=None):
             raise web.HTTPUnauthorized()
         if await verify(req,user,pw) is not True:
             raise web.HTTPUnauthorized()
-        issued=sessions.issue(user,req.remote)
-        if directory_enabled:issued['directoryFilters']=1
-        if roles is not None:
-            current=set(sessions.alive) | {entry[4] for entry in sessions.alive.values()}
-            for key in set(authz)-current:authz.pop(key,None)
-            for key in ('token','subsonicToken'):authz[issued[key]]=roles(user)
-        return response(issued)
+        if data.get('remember') is not True or devices is None:
+            return response(issue(req,user))
+        snapshot=account(user)
+        if snapshot is None:raise web.HTTPUnauthorized()
+        token=secrets.token_hex(32)
+        digest=fingerprint(token)
+        async with device_lock:
+            if snapshot!=account(user):raise web.HTTPUnauthorized()
+            await device_io(devices.add,digest,snapshot)
+            if snapshot!=account(user):
+                await device_io(devices.remove,digest)
+                raise web.HTTPUnauthorized()
+            return response(dict(issue(req,user,digest),deviceToken=token))
+
+    async def device_key(req):
+        allow(req)
+        if req.query or req.headers.get('Content-Encoding'):
+            raise web.HTTPBadRequest()
+        if req.content_type!='application/json':
+            raise web.HTTPUnsupportedMediaType()
+        keys=req.headers.getall('X-Xibao-Device',())
+        if (len(keys)!=1 or not native._TOKEN.fullmatch(keys[0]) or
+                'Authorization' in req.headers or 'X-ND-Authorization' in req.headers):
+            raise web.HTTPUnauthorized()
+        try:
+            body=await req.json()
+        except (UnicodeError,ValueError,RecursionError,LookupError):
+            raise web.HTTPBadRequest() from None
+        if body!={}:raise web.HTTPBadRequest()
+        return fingerprint(keys[0])
+
+    async def refresh(req):
+        digest=await device_key(req)
+        async with device_lock:
+            snapshot=await device_io(devices.lookup,digest)
+            if snapshot is None:raise web.HTTPUnauthorized()
+            user=snapshot[0]
+            if account(user)!=snapshot:
+                sessions.revoke_device(digest)
+                prune_roles()
+                await device_io(devices.remove,digest)
+                raise web.HTTPUnauthorized()
+            return response(issue(req,user,digest))
+
+    async def logout(req):
+        digest=await device_key(req)
+        async with device_lock:
+            await device_io(devices.remove,digest)
+            sessions.revoke_device(digest)
+            prune_roles()
+        return response(dict(ok=True))
 
     def value(req,key,default='',limit=220):
         entries=req.query.getall(key,())
@@ -409,6 +487,9 @@ def attach(app,db,verify,send_stream,roles=None,writer=None,store=None):
         raise web.HTTPNotFound()
 
     app.router.add_post('/auth/login',login)
+    if devices is not None:
+        app.router.add_post('/auth/refresh',refresh)
+        app.router.add_post('/auth/logout',logout)
     app.router.add_post('/studio/api/lyrics/report',report)
     app.router.add_get('/api/song',songs)
     app.router.add_get('/studio/api/artists',artists)
