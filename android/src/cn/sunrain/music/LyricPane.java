@@ -40,9 +40,10 @@ final class LyricPane extends ScrollView {
         text=new TextView(context);
         text.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
         int width=getResources().getConfiguration().screenWidthDp;
-        text.setTextSize(split?(width>=820?25:19):(width>=380?24:21));
+        boolean compact=split && getResources().getConfiguration().screenHeightDp<470;
+        text.setTextSize(compact?17:split?(width>=820?25:19):(width>=380?24:21));
         text.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-        text.setLineSpacing(inset*1.7f,1.07f);
+        text.setLineSpacing(inset*(compact?.9f:1.7f),1.07f);
         text.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
         text.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
         setFillViewport(true);

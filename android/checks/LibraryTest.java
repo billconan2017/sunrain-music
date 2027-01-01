@@ -14,6 +14,7 @@ public final class LibraryTest {
     private static final String PASS=UUID.randomUUID().toString();
     private static int count;
     private static String payload="", path="", query="";
+    private static JSONObject mineRequest;
     private static int code=200;
     private static String tailPage;
     private static final String MV="0123456789abcdef0123456789abcdef";
@@ -65,6 +66,15 @@ public final class LibraryTest {
                 } else if (path.equals("/studio/api/genres")) {
                     check(query==null);
                     check(getRequestMethod().equals("GET") && request.size()==0);
+                } else if (path.equals("/studio/api/mine")) {
+                    check(query==null || (!query.contains("unneeded") && !query.contains("u=")));
+                    if (getRequestMethod().equals("POST")) {
+                        check(query==null && "application/json".equals(getRequestProperty("Content-Type")));
+                        mineRequest=new JSONObject(request.toString(StandardCharsets.UTF_8));
+                    } else {
+                        check(getRequestMethod().equals("GET") && request.size()==0);
+                        mineRequest=null;
+                    }
                 } else {
                     check(query==null);
                     check(path.equals("/studio/api/lyrics/report") && getRequestMethod().equals("POST"));
@@ -108,7 +118,85 @@ public final class LibraryTest {
     private static void success(String data) {
         payload="{\"subsonic-response\":{\"status\":\"ok\","+data+"}}";
     }
+    private static void personalTests(Library api) throws Exception {
+        payload="{\"genres\":[{\"id\":\"source:01 华语歌手\",\"name\":\"华语歌手\",\"count\":300}]}";
+        Library.Genre folder=new Library.BrowseRequest().run(api::genres).get(0);
+        check(folder.id.equals("source:01 华语歌手") && folder.name.equals("华语歌手"));
+        Library.BrowseRequest loading=interrupt=new Library.BrowseRequest();
+        try { loading.run(api::genres); throw new AssertionError(); }
+        catch (InterruptedIOException expected) { check(interrupt==null && api.nativeAccess()); }
+        payload="[]";
+        api.browse(TRACKS,"",0,folder.id);
+        check(query.endsWith("&sunrainGenre=source%3A01+%E5%8D%8E%E8%AF%AD%E6%AD%8C%E6%89%8B"));
+        payload="{\"favorites\":[\"b\"],\"recent\":[\"b\",\"a\"],"
+                +"\"lists\":[{\"id\":7,\"name\":\"车载\",\"ids\":[\"a\",\"b\"]}]}";
+        Library.Mine mine=new Library.BrowseRequest().run(api::mine);
+        check(query==null && mineRequest==null && mine.favorites.equals(java.util.List.of("b")));
+        check(mine.recent.equals(java.util.List.of("b","a")) && mine.lists.size()==1);
+        Library.Playlist list=mine.lists.get(0);
+        check(list.id==7 && list.name.equals("车载") && list.ids.equals(java.util.List.of("a","b")));
+        payload="{\"songs\":[{\"id\":\"b\",\"title\":\"Z\",\"starred\":true},"
+                +"{\"id\":\"a\",\"title\":\"A\",\"hasCoverArt\":true}],\"total\":62}";
+        java.util.List<Library.Item> songs=api.mineSongs("list",7,60);
+        check(query.equals("view=list&list=7&_start=60&_end=120"));
+        check(songs.size()==2 && songs.get(0).id.equals("b") && songs.get(0).favorite);
+        check(songs.get(1).art.equals("mf-a") && !songs.get(1).favorite);
+        check(api.mineSongs("favorites",0,0).get(1).favorite && query.equals("view=favorites&_start=0&_end=60"));
+        check(api.mineSongs("recent",0,0).get(0).id.equals("b") && query.equals("view=recent&_start=0&_end=60"));
+        payload="{\"ok\":true}";
+        api.createPlaylist(" 车载 ","");
+        check(mineRequest.getString("action").equals("new") && mineRequest.getString("name").equals("车载")
+                && mineRequest.opt("id")==null);
+        api.createPlaylist("歌".repeat(48),"a");
+        check(mineRequest.getString("id").equals("a") && mineRequest.getString("name").length()==48);
+        for (String bad:new String[]{"  ","歌".repeat(49)}) {
+            try { api.createPlaylist(bad,null); throw new AssertionError(); }
+            catch (Library.Error e) { check(e.issue==Library.Issue.API); }
+        }
+        for (boolean add:new boolean[]{true,false}) {
+            api.changePlaylist(7,"b",add);
+            check(mineRequest.getString("action").equals(add?"add":"remove"));
+            check(mineRequest.opt("list") instanceof Number && mineRequest.optInt("list")==7);
+            check(mineRequest.getString("id").equals("b"));
+        }
+        api.played("a");
+        check(mineRequest.getString("action").equals("played") && mineRequest.getString("id").equals("a"));
+        payload="{\"ok\":false}";
+        try { api.played("b"); throw new AssertionError(); }
+        catch (Library.Error e) { check(e.issue==Library.Issue.API); }
+        code=404;
+        try { api.mine(); throw new AssertionError(); }
+        catch (Library.Error e) { check(e.issue==Library.Issue.HTTP && e.code==404 && api.nativeAccess()); }
+        code=200;
+    }
     private static void mediaTests(Library api,Library.Item audio) throws Exception {
+        // Phone video dimensions use the window, with no 112dp player bar deduction.
+        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,800,450,false),new int[]{800,450}));
+        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,800,360,false),new int[]{640,360}));
+        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,800,360,true),new int[]{800,360}));
+        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,360,800,false),new int[]{360,203}));
+        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,360,800,true),new int[]{360,800}));
+        check(java.util.Arrays.equals(VideoSession.frame(1080,1920,360,800,false),new int[]{360,640}));
+        check(java.util.Arrays.equals(VideoSession.frame(1080,1920,800,360,false),new int[]{203,360}));
+        check(java.util.Arrays.equals(VideoSession.frame(640,480,800,360,false),new int[]{480,360}));
+        VideoSession.Output output=new VideoSession.Output();
+        check(!output.shouldPlay(true));
+        output.attach();
+        check(!output.shouldPlay(false));
+        output.detach(); // Preparation completed without a surface.
+        check(!output.shouldPlay(true));
+        output.attach();
+        check(output.shouldPlay(true));
+        output.detach(); // Rotate during playback.
+        check(!output.shouldPlay(true));
+        output.attach();
+        check(output.shouldPlay(true));
+        output.toggle(); // Rotate after pausing.
+        output.detach();
+        output.attach();
+        check(!output.shouldPlay(true));
+        output.toggle();
+        check(output.shouldPlay(true));
         VideoSession session=new VideoSession();
         check(session.request()==0 && !session.current(0));
         session.resume();
@@ -324,6 +412,7 @@ public final class LibraryTest {
                 .put("subsonicToken","def").put("token","unneeded").put("directoryFilters",1).toString();
         Library modern=Library.login(SERVER,NAME,PASS);
         check(modern.directoryFilters());
+        personalTests(modern);
         payload="{\"artists\":[{\"id\":\"band\",\"name\":\"Band\",\"artist_type\":\"band\"}]}";
         check(modern.browse(ARTISTS,"",0,"","","B","band","name","en").get(0).artistGroup.equals("band"));
         check(query.equals("title=&_start=0&_end=60&initial=B&artist_type=band&sort=name"));

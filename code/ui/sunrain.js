@@ -35,9 +35,13 @@ function clearCatalog(){
  catalogCache.clear()
  catalogRequests.clear()
 }
+function cachedCatalog(path){
+ const entry=catalogCache.get(path)
+ return entry&&entry.until>performance.now()?entry.data:null
+}
 function catalogData(path,ttl=12000){
- const item=catalogCache.get(path)
- if(item&&item.until>performance.now())return Promise.resolve(item.data)
+ const item=cachedCatalog(path)
+ if(item)return Promise.resolve(item)
  if(catalogRequests.has(path))return catalogRequests.get(path)
  const promise=api(path).then(data=>{
   if(catalogRequests.get(path)===promise){
@@ -225,12 +229,27 @@ async function enjoyRefill(){
  }catch(e){/* 续杯失败不打断播放，下一首再试 */}
  finally{enjoy.loading=false}
 }
-async function api(path,body){
+async function api(path,body,signal){
  if(path==='/api/feedback')path='/api/review/report'
  const id=session
- const r=await fetch(path,{cache:'no-store',headers:{...(account?{'X-Sunrain-User':enc(account.user)}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
- if(id!==session)throw new Error('账号状态已变更')
- const d=await r.json().catch(()=>({}))
+ // Bound only read-only browsing requests. A stalled response should never
+ // hold the navigation or an in-flight catalog cache entry indefinitely.
+ const read=!body&&/^\/api\/(?:explore|facets|queue)(?:\?|$)/.test(path)
+ const controller=read?new AbortController():null
+ const cancel=()=>controller.abort()
+ const timeout=read?setTimeout(cancel,12000):null
+ if(read)signal?.addEventListener('abort',cancel,{once:true})
+ let r,d
+ try{
+  r=await fetch(path,{cache:'no-store',signal:controller?.signal,headers:{...(account?{'X-Sunrain-User':enc(account.user)}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
+  d=await r.json().catch(err=>{if(controller?.signal.aborted)throw err;return {}})
+ }catch(error){
+  if(controller?.signal.aborted&&!signal?.aborted)throw new Error('曲库响应超时，请重新加载。')
+  throw error
+ }finally{
+  clearTimeout(timeout)
+  if(read)signal?.removeEventListener('abort',cancel)
+ }
  if(id!==session)throw new Error('账号状态已变更')
  if(!r.ok){
   const msg=d.message||d.error||({400:'请检查填写内容',401:'账号或密码有误',403:'当前账号没有此操作权限',404:'未找到这条记录',409:'数据已变化，请刷新后重试',429:'尝试次数过多，请稍后再试'})[r.status]||'曲库暂时不可用'
@@ -622,23 +641,35 @@ function sourceBar(){
 function filters(){
  const p=new URLSearchParams(qs)
  p.delete('p')
- let generation=0,matched=total
+ let generation=0,matched=total,timer,request
  const token=Symbol()
  sheet.filterToken=token
  const original={...facets}
  const options={...facets}
  const canCount=!['recent','list'].includes(page)
- async function recount(){
+ const showing=()=>sheet.filterToken===token&&sheet.open&&sheet.matches('.filters')
+ function scheduleCount(){
    const id=++generation
+   clearTimeout(timer)
+   request?.abort()
+   if(!canCount)return
+   timer=setTimeout(()=>{if(showing())recount(id).catch(e=>{
+    if(id===generation&&showing()&&e.name!=='AbortError')toast(e.message)
+   })},180)
+ }
+ sheet.addEventListener('close',()=>{clearTimeout(timer);request?.abort()},{once:true})
+ async function recount(id){
    const query=new URLSearchParams(p)
    query.delete('id')
    if(page==='likes')query.set('favorite','1')
-   const d=await api('/api/facets?'+query)
-   if(generation!==id||sheet.filterToken!==token||!sheet.open||!sheet.matches('.filters'))return
+   request=new AbortController()
+   const d=await api('/api/facets?'+query,undefined,request.signal)
+   if(generation!==id||!showing())return
    matched=d.total
    for(const k in dims){
     const values=d.facets[k]||[]
-    options[k]=[...values,...(original[k]||[]).filter(v=>!values.some(x=>x.value===v.value)).map(v=>({...v,count:0}))]
+    const present=new Set(values.map(v=>v.value))
+    options[k]=[...values,...(original[k]||[]).filter(v=>!present.has(v.value)).map(v=>({...v,count:0}))]
    }
    draw()
  }
@@ -668,13 +699,13 @@ function filters(){
     else if(p.getAll(a).includes(v))p.delete(a,v)
     else p.append(a,v)
    }
-   matched=null;draw();return recount()
+   matched=null;draw();scheduleCount()
   },'filters')
   if(focus?.act)Array.from(sheet.querySelectorAll('button')).find(b=>b.dataset.act===focus.act&&b.dataset.value===focus.value)?.focus({preventScroll:true})
   sheet.scrollTop=top
  }
  draw()
- if(canCount&&(page==='likes'||p.size))recount().catch(e=>{if(sheet.open&&sheet.filterToken===token)toast(e.message)})
+ if(canCount&&(page==='likes'||p.size))scheduleCount()
 }
 function scenesRow(keys){
  if(!keys.length)return ''
@@ -921,18 +952,45 @@ async function artistPage(n){
   obs.observe($('#loadMore'));dispose=()=>obs.disconnect()
  }
 }
-async function explorePage(n){
- if(!screen.children.length)screen.innerHTML=skeleton()
- const d=await catalogData('/api/explore?compact=1')
- if(n!==renderNo)return
+const categoryArt=key=>`<img loading="lazy" decoding="async" fetchpriority="low" src="/api/cover/${enc(key)}" alt="">`
+function drawExplore(d){
  tracks=[];visible=[]
+ const section=g=>{
+  if(g.axis==='source')return sourceShelf(g.items)
+  const items=g.items.filter(it=>it.count>0)
+  if(!items.length)return ''
+  return `<section class="shelf"><div class="shelfhead"><h2>${escape(g.title)}</h2><small class="faint">${items.length} 类</small></div>
+  <div class="egrid${g.axis==='genre'?' genre-grid':''}">${items.map(it=>`<button class="ecard" data-axis="${escape(g.axis)}" data-value="${escape(it.value)}" title="${escape(it.label)} · ${it.count} 首">
+   <span class="eart">${it.cover_id?categoryArt(it.cover_id):I('Disc3',20)}</span>
+   <b>${escape(it.label)}</b><small>${it.count} 首</small></button>`).join('')}</div></section>`
+ }
+ const groups=[...d.groups.filter(g=>g.axis==='source'),...d.groups.filter(g=>g.axis!=='source')]
  screen.innerHTML=`<div class="head"><h1>分类浏览</h1><small>${d.total} 首</small></div>
- ${sourceShelf(d.groups.find(g=>g.axis==='source')?.items)}
- ${d.groups.filter(g=>g.axis!=='source'&&g.items.some(it=>it.count>0)).map(g=>`<section class="shelf"><div class="shelfhead"><h2>${escape(g.title)}</h2><small class="faint">${g.items.filter(it=>it.count).length} 类</small></div>
-  <div class="egrid">${g.items.filter(it=>it.count).map(it=>`<button class="ecard" data-axis="${escape(g.axis)}" data-value="${escape(it.value)}" title="${escape(it.label)} · ${it.count} 首">
-   <span class="eart">${it.cover_id?`<img loading="lazy" decoding="async" src="/api/cover/${enc(it.cover_id)}" alt="">`:I('Disc3',20)}</span>
-   <b>${escape(it.label)}</b><small>${it.count} 首</small></button>`).join('')}</div></section>`).join('')}
- <p class="egrid-note">${I('Info',13)}分类统计仅包含已审核入库的曲目。</p>`
+ ${groups.map(section).join('')}<p class="egrid-note">${I('Info',13)}分类统计仅包含已审核入库的曲目。</p>`
+}
+async function explorePage(n){
+ const path='/api/explore?compact=1'
+ const ready=cachedCatalog(path)
+ if(ready)return drawExplore(ready)
+ // Only the unfiltered audio summary of this login can seed navigation.
+ // Preserve tappable nodes and focus as optional artwork arrives.
+ const summary=cachedCatalog('/api/facets?tab=audio')
+ if(summary?.facets){
+  const names={source:'曲库目录',genre:'按风格',decade:'按年代',lang:'按语种',scene:'按场景'}
+  drawExplore({total:summary.total,groups:Object.entries(names).map(([axis,title])=>({axis,title,items:summary.facets[axis]||[]}))})
+  catalogData(path).then(d=>{
+   if(n!==renderNo||page!=='explore')return
+   const artwork=new Map(d.groups.map(g=>[g.axis,new Map(g.items.map(it=>[it.value,it.cover_id]))]))
+   for(const button of screen.querySelectorAll('.ecard')){
+    const key=artwork.get(button.dataset.axis)?.get(button.dataset.value)
+    if(key)button.querySelector('.eart').innerHTML=categoryArt(key)
+   }
+  }).catch(()=>{})
+  return
+ }
+ screen.innerHTML=skeleton()
+ const d=await catalogData(path)
+ if(n===renderNo)drawExplore(d)
 }
 
 async function render(restore=false){
@@ -1006,7 +1064,7 @@ async function render(restore=false){
    while(y>document.body.scrollHeight-innerHeight&&visible.length<tracks.length&&$('#songs'))appendRows()
   }
   if(n===renderNo)scrollTo(0,y)
- }catch(err){if(n===renderNo)screen.innerHTML=empty('暂时无法加载',err.message)}
+ }catch(err){if(n===renderNo)screen.innerHTML=empty('暂时无法加载',err.message)+'<div class="retry-row"><button class="sub-btn" data-act="retry">重新加载</button></div>'}
  finally{clearTimeout(loading);if(n===renderNo)screen.inert=false}
 }
 screen.addEventListener('click',async e=>{
@@ -1014,6 +1072,7 @@ screen.addEventListener('click',async e=>{
  const el=e.target.closest('button,[data-id]');if(!el)return
  const d=el.dataset,a=d.act
  try{
+  if(a==='retry')return render()
   if(d.quick){const q=d.quick
    if(q==='likes')return goto('likes')
    if(q==='recent')return goto('recent')

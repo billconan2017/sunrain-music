@@ -290,6 +290,9 @@ def build():
                 res=web.StreamResponse(status=206 if rh else 200,headers=h)
                 f.seek(start);await res.prepare(req)
                 if req.method=='HEAD':return res
+                if STUDIO:
+                    activity.touch(t.get('duration'))
+                    pulse=time.monotonic()+30
                 # Native players skip the web client's /api/prepare call. Do not
                 # block their first bytes, or schedule jobs for seeks and previews.
                 if (STUDIO and start==0 and req.path.startswith('/rest/') and t.get('kind')=='audio'
@@ -304,6 +307,9 @@ def build():
                         req.transport.close();return res
                     try:await res.write(block)
                     except (ConnectionError,RuntimeError):return res
+                    if STUDIO and time.monotonic()>=pulse:
+                        activity.touch()
+                        pulse=time.monotonic()+30
                     remaining-=len(block)
                 return res
     for path in STATIC:app.router.add_get(path,static)
@@ -320,12 +326,12 @@ def build():
         fast_api.attach(app,writer)
         local_jobs.attach_actions(app,writer)
         import online
-        online.attach(app,writer)
+        activity=online.attach(app,writer)
     for path,func in [('login',login),('logout',logout)]:
         app.router.add_post('/api/'+path,func)
     if os.environ.get('LAB_NATIVE')=='1':
-        import native
-        native.attach(app,db,verify,send_stream,roles=role if STUDIO else None,writer=writer)
+        import mobile_routes
+        mobile_routes.attach(app,db,verify,send_stream,roles=role if STUDIO else None,writer=writer,store=store)
     return app
 if __name__=='__main__':
     guard()

@@ -23,21 +23,26 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
     private MediaCache.Source source;
     private MediaPlayer player;
     private final FrameLayout stage;
+    private final boolean tv;
+    private final FrameLayout overlay;
+    private final TextView scale;
+    private boolean fill;
     private final SurfaceView surface;
     private final TextView status,clock;
     private final SeekBar progress;
     private final ImageButton toggle;
-    private boolean prepared,dragging,closed;
+    private final VideoSession.Output output=new VideoSession.Output();
+    private boolean prepared,dragging,closed,playing;
     private int width,height;
     private int dp(int value) { return Math.round(value*getContext().getResources().getDisplayMetrics().density); }
     private ImageButton action(int icon,int label,Runnable click) {
         ImageButton button=new ImageButton(getContext());
         button.setImageResource(icon);
-        button.setBackgroundColor(Skin.PANEL);
+        button.setBackgroundColor(tv?Skin.PANEL:0);
         button.setColorFilter(Skin.MINT);
         button.setContentDescription(s(label));
         button.setOnClickListener(v -> click.run());
-        if (TvMode.enabled(getContext())) Skin.remoteControl(button);
+        if (tv) Skin.remoteControl(button);
         return button;
     }
     VideoPlayer(Activity owner,Library api,Library.Item item,Executor worker) {
@@ -45,18 +50,14 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         this.api=api;
         this.item=item;
         this.worker=worker;
+        tv=TvMode.enabled(owner);
         audio=owner.getSystemService(AudioManager.class);
         focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(attrs).setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener(state -> { if (state<0) dismiss(); },main).build();
-        LinearLayout pane=new LinearLayout(owner);
-        pane.setOrientation(LinearLayout.VERTICAL);
-        pane.setBackgroundColor(0xff000000);
-        pane.setFitsSystemWindows(true);
         LinearLayout header=new LinearLayout(owner);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setBackgroundColor(Skin.PANEL);
-        pane.addView(header,-1,dp(52));
+        header.setBackgroundColor(tv?Skin.PANEL:0x99000000);
         header.addView(action(R.drawable.back,R.string.close,this::dismiss),dp(54),-1);
         TextView label=new TextView(owner);
         label.setText(item.title+(item.artist.isEmpty()?"":"   ·   "+item.artist));
@@ -65,8 +66,21 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         label.setSingleLine(true);
         label.setEllipsize(android.text.TextUtils.TruncateAt.END);
         header.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+        scale=new TextView(owner);
+        scale.setGravity(Gravity.CENTER);
+        scale.setTextColor(Skin.MINT);
+        scale.setTextSize(15);
+        scale.setEnabled(false);
+        scale.setText(s(R.string.mv_fill));
+        scale.setOnClickListener(v -> {
+            if (!prepared || player==null || closed) return;
+            fill=!fill;
+            applyScale();
+            resize();
+            showControls();
+        });
         stage=new FrameLayout(owner);
-        pane.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
+        stage.setBackgroundColor(0xff000000);
         surface=new SurfaceView(owner);
         stage.addView(surface,new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
         surface.getHolder().addCallback(this);
@@ -78,12 +92,11 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         stage.addView(status);
         LinearLayout controls=new LinearLayout(owner);
         controls.setGravity(Gravity.CENTER_VERTICAL);
-        controls.setBackgroundColor(Skin.PANEL);
-        pane.addView(controls,-1,dp(60));
+        controls.setBackgroundColor(tv?Skin.PANEL:0x99000000);
         toggle=action(R.drawable.play,R.string.play,this::toggle);
         controls.addView(toggle,dp(62),-1);
         progress=new SeekBar(owner);
-        if (TvMode.enabled(owner)) Skin.remoteControl(progress);
+        if (tv) Skin.remoteControl(progress);
         progress.setContentDescription(s(R.string.position));
         controls.addView(progress,new LinearLayout.LayoutParams(0,-2,1));
         clock=new TextView(owner);
@@ -95,7 +108,10 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         toggle.setEnabled(false);
         progress.setEnabled(false);
         progress.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onStartTrackingTouch(SeekBar bar) { dragging=true; }
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+                dragging=true;
+                main.removeCallbacks(hideControls);
+            }
             @Override public void onProgressChanged(SeekBar bar,int value,boolean user) {
                 clock.setText(time(value)+"  /  "+time(bar.getMax()));
                 if (user && !dragging && prepared && player!=null) try { player.seekTo(value); }
@@ -103,20 +119,121 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
             }
             @Override public void onStopTrackingTouch(SeekBar bar) {
                 dragging=false;
+                showControls();
                 if (prepared && player!=null) try { player.seekTo(bar.getProgress()); }
                 catch(IllegalStateException error) { fail(R.string.video_error); }
             }
         });
-        setContentView(pane);
+        if (tv) {
+            // Keep focusable controls and the established remote path on TVs.
+            overlay=null;
+            LinearLayout pane=new LinearLayout(owner);
+            pane.setOrientation(LinearLayout.VERTICAL);
+            pane.setBackgroundColor(0xff000000);
+            pane.setFitsSystemWindows(true);
+            pane.addView(header,-1,dp(52));
+            pane.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
+            pane.addView(controls,-1,dp(60));
+            setContentView(pane);
+        } else {
+            header.addView(scale,dp(78),-1);
+            overlay=new FrameLayout(owner);
+            overlay.addView(header,new FrameLayout.LayoutParams(-1,dp(52),Gravity.TOP));
+            overlay.addView(controls,new FrameLayout.LayoutParams(-1,dp(60),Gravity.BOTTOM));
+            stage.addView(overlay,new FrameLayout.LayoutParams(-1,-1));
+            stage.setOnClickListener(v -> {
+                if (playing && overlay.isShown()) hideControls.run();
+                else showControls();
+            });
+            stage.setOnApplyWindowInsetsListener((v,insets) -> {
+                // Only controls need cutout clearance. The image fills the window.
+                DisplayCutout notch=Build.VERSION.SDK_INT>=28?insets.getDisplayCutout():null;
+                if (notch!=null) overlay.setPadding(notch.getSafeInsetLeft(),notch.getSafeInsetTop(),
+                        notch.getSafeInsetRight(),notch.getSafeInsetBottom());
+                else overlay.setPadding(0,0,0,0);
+                return insets;
+            });
+            Window window=getWindow();
+            if (Build.VERSION.SDK_INT>=28) {
+                WindowManager.LayoutParams params=window.getAttributes();
+                params.layoutInDisplayCutoutMode=Build.VERSION.SDK_INT>=30?
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS:
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                window.setAttributes(params);
+            }
+            if (Build.VERSION.SDK_INT>=30) window.setDecorFitsSystemWindows(false);
+            setContentView(stage);
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON|WindowManager.LayoutParams.FLAG_SECURE);
+    }
+    @Override protected void onStart() {
+        super.onStart();
+        getWindow().setLayout(-1,-1);
+        immersive();
+    }
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) immersive();
+    }
+    private void immersive() {
+        if (tv || closed) return;
+        Window window=getWindow();
+        if (Build.VERSION.SDK_INT>=30) {
+            WindowInsetsController bars=window.getInsetsController();
+            if (bars==null) return;
+            bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            bars.hide(WindowInsets.Type.systemBars());
+        } else {
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|
+                    View.SYSTEM_UI_FLAG_FULLSCREEN);
+        }
+    }
+    private final Runnable hideControls=this::hideOverlay;
+    private void hideOverlay() {
+        main.removeCallbacks(hideControls);
+        if (overlay!=null && !closed && playing && !dragging) {
+            overlay.setVisibility(View.INVISIBLE);
+            immersive();
+        }
+    }
+    private void showControls() {
+        if (overlay==null || closed) return;
+        main.removeCallbacks(hideControls);
+        overlay.setVisibility(View.VISIBLE);
+        android.view.accessibility.AccessibilityManager access=getContext().getSystemService(
+                android.view.accessibility.AccessibilityManager.class);
+        if (playing && !dragging && (access==null || !access.isTouchExplorationEnabled()))
+            main.postDelayed(hideControls,3200);
     }
     private static String time(int ms) {
         return String.format(java.util.Locale.ROOT,"%d:%02d",ms/60000,ms/1000%60);
     }
+    void onConfigurationChanged() {
+        if (closed) return;
+        immersive();
+        stage.requestApplyInsets();
+        stage.requestLayout();
+        stage.post(() -> { applyScale(); resize(); });
+    }
+    private void applyScale() {
+        if (tv || closed || !prepared || player==null) return;
+        // Keep the image undistorted. In Fill mode MediaPlayer crops the longer
+        // dimension, with the output Surface confined to the visible window.
+        try {
+            player.setVideoScalingMode(fill?MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING:
+                    MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT);
+        } catch (RuntimeException unsupported) {
+            fill=false;
+            scale.setVisibility(View.GONE);
+        }
+        scale.setText(s(fill?R.string.mv_fit:R.string.mv_fill));
+    }
     private void resize() {
-        if (width<1 || height<1 || stage.getWidth()==0 || stage.getHeight()==0) return;
-        float scale=Math.min((float)stage.getWidth()/width,(float)stage.getHeight()/height);
-        int w=Math.round(width*scale),h=Math.round(height*scale);
+        if (closed || width<1 || height<1 || stage.getWidth()==0 || stage.getHeight()==0) return;
+        int[] size=VideoSession.frame(width,height,stage.getWidth(),stage.getHeight(),fill);
+        int w=size[0],h=size[1];
         if (surface.getLayoutParams().width!=w || surface.getLayoutParams().height!=h)
             surface.setLayoutParams(new FrameLayout.LayoutParams(w,h,Gravity.CENTER));
     }
@@ -127,12 +244,19 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
     }
     private void toggle() {
         if (closed || !prepared || player==null) return;
-        try {
-            if (player.isPlaying()) player.pause();
-            else player.start();
-            toggle.setImageResource(player.isPlaying()?R.drawable.pause:R.drawable.play);
-            toggle.setContentDescription(s(player.isPlaying()?R.string.pause:R.string.play));
-        } catch (IllegalStateException error) { fail(R.string.video_error); }
+        output.toggle();
+        try { syncPlayback(); }
+        catch (IllegalStateException error) { fail(R.string.video_error); }
+    }
+    private void syncPlayback() {
+        boolean next=output.shouldPlay(prepared);
+        if (next==playing) return;
+        if (next) player.start();
+        else player.pause();
+        playing=next;
+        toggle.setImageResource(playing?R.drawable.pause:R.drawable.play);
+        toggle.setContentDescription(s(playing?R.string.pause:R.string.play));
+        showControls();
     }
     private final Runnable poll=new Runnable() {
         @Override public void run() {
@@ -145,7 +269,21 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
     };
     private final Runnable timeout=() -> fail(R.string.video_error);
     @Override public void surfaceCreated(SurfaceHolder holder) {
-        if (closed || player!=null) return;
+        if (closed) return;
+        output.attach();
+        if (player!=null) {
+            // Rotation may replace only the output surface. Keep the existing
+            // decoder, source and seek position, even if prepareAsync is pending.
+            try {
+                player.setDisplay(holder);
+                applyScale();
+                resize();
+                syncPlayback();
+                if (prepared && !playing && !dragging)
+                    player.seekTo(player.getCurrentPosition(),MediaPlayer.SEEK_CLOSEST);
+            } catch (RuntimeException e) { fail(R.string.video_error); }
+            return;
+        }
         if (audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             fail(R.string.focus_loss);
             return;
@@ -173,14 +311,17 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
                 main.removeCallbacks(timeout);
                 width=p.getVideoWidth();
                 height=p.getVideoHeight();
-                resize();
                 prepared=true;
+                applyScale();
+                resize();
                 status.setVisibility(View.GONE);
                 toggle.setEnabled(true);
-                if (TvMode.enabled(getContext())) toggle.requestFocus();
+                scale.setEnabled(true);
+                if (tv) toggle.requestFocus();
                 progress.setMax(Math.max(1,p.getDuration()));
                 progress.setEnabled(p.getDuration()>0);
-                toggle();
+                try { syncPlayback(); }
+                catch (IllegalStateException e) { fail(R.string.video_error); }
             });
             MediaCache.Source stream=source=MediaCache.get(getContext()).open(api,item);
             worker.execute(() -> {
@@ -198,7 +339,15 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         } catch (Exception e) { fail(api.nativeAccess()?R.string.video_error:R.string.expired); }
     }
     @Override public void surfaceChanged(SurfaceHolder h,int format,int w,int height) {}
-    @Override public void surfaceDestroyed(SurfaceHolder h) { if (!closed) dismiss(); }
+    @Override public void surfaceDestroyed(SurfaceHolder h) {
+        if (closed || player==null) return;
+        output.detach();
+        try {
+            syncPlayback();
+            player.setDisplay(null);
+        } catch (RuntimeException e) { fail(R.string.video_error); }
+        // MainActivity.onPause, back, focus loss and completion still dismiss.
+    }
     @Override public void dismiss() {
         if (closed) return;
         closed=true;

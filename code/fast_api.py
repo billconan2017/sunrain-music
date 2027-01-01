@@ -4,7 +4,7 @@ from collections import Counter
 from contextlib import closing
 from aiohttp import web
 from libdb import connect
-import artist_sections,mv_sections,browse_cache
+import artist_sections,mv_sections,browse_cache,genre_groups
 import listen_order
 from artist_identity import initial, artist_label, for_listener
 from library_api import (Query, ID, UNKNOWN, FACETS, ROLE_LABELS, EXPLORE_AXES,
@@ -41,6 +41,47 @@ def artist_tier(name):
 
 def marks(seq):return ','.join('?' for _ in seq)
 def val(db,sql,args=()):return db.execute(sql,args).fetchone()[0]
+
+def genre_keys(c,values,tab='audio'):
+    """Resolve once per request from the tiny summary, never from media tags."""
+    rows=c.execute("SELECT value,n FROM facet_count WHERE tab=? AND axis='genre' AND n>0",(tab,))
+    return genre_groups.raw_values(values,rows)
+
+def _query(c,req,tab=None):
+    q=Query(req)
+    if tab:q.tab=tab
+    if q.tab!='review' and 'genre' in q.filters:
+        q.filters['genre']=genre_keys(c,q.filters['genre'],q.tab)
+    return q
+
+def _genre_filter(c,req,tab='audio'):
+    """Endpoints without Query support the same OR semantics and safety limits."""
+    values=req.query.getall('genre',[])
+    if len(values)>24 or any(len(v)>320 or '\0' in v for v in values):
+        raise web.HTTPBadRequest()
+    wanted={v.strip() for v in values if v.strip()}
+    return genre_keys(c,wanted,tab) if wanted else None
+
+def _membership(tab,axis,values):
+    # No match must return an empty result, never drop a requested filter.
+    if not values:return 'SELECT NULL WHERE 0',[]
+    if len(values)>400:
+        # One group may include hundreds of old tags. Bind as data, not SQL.
+        slots='SELECT value FROM json_each(?)'
+        params=[json.dumps(list(values),ensure_ascii=False)]
+    else:
+        slots=marks(values)
+        params=values
+    return ('SELECT id FROM facet_member WHERE tab=? AND axis=? AND value IN ('+slots+')',
+            [tab,axis,*params])
+
+def _genre_value(label):
+    return UNKNOWN if label==genre_groups.UNKNOWN else label
+
+def _genre_rows(counts):
+    return [dict(value=_genre_value(label),label=label,count=n)
+            for label,n,_ in genre_groups.groups(counts.items())]
+
 def where(q,user,resource,skip=None):
     parts=['s.tab=?'];args=[q.tab]
     def add(condition,*vals):
@@ -66,7 +107,8 @@ def where(q,user,resource,skip=None):
     if q.favorite:add('s.id IN (SELECT id FROM favorites WHERE user=?)',user)
     for axis,values in q.filters.items():
         if axis!=skip:
-            add('s.id IN (SELECT id FROM facet_member WHERE tab=? AND axis=? AND value IN ('+marks(values)+'))',q.tab,axis,*values)
+            sql,params=_membership(q.tab,axis,values)
+            add('s.id IN ('+sql+')',*params)
     return ' AND '.join(parts),args
 
 def axis_data(c,q,user):
@@ -85,7 +127,8 @@ def axis_data(c,q,user):
     for k in q.filters:fill(k)
     total=sum(counts['form'].values()) if 'form' not in q.filters else val(c,'SELECT count(*) FROM xb_song s WHERE '+clause,a)
     return dict(total=total,forms=sorted(counts['form']),scenes=dict(counts['scene']),
-                facets={k:facet_rows(k,counts[k]) for k in FACETS})
+                facets={k:_genre_rows(counts[k]) if k=='genre' and q.tab!='review'
+                        else facet_rows(k,counts[k]) for k in FACETS})
 
 def public(c,rows,user):
     rows=list(rows)
@@ -103,6 +146,9 @@ def public(c,rows,user):
         count=sizes.get((r['tab'],r['bucket']),1)
         info=for_listener(json.loads(r['doc']))
         if r['tab']=='audio':info=listen_order.display(info)
+        if r['tab']!='review':
+            info['genre']=genre_groups.genre_label(info.get('genre'))
+            info['genre_unverified']=info['genre']==genre_groups.UNKNOWN
         out.append(dict(info,favorite=r['id'] in fav,version_count=count,versions_verified=bool(r['verified'])))
     return out
 
@@ -150,7 +196,7 @@ def groups(c,q,user,kind,artist_type='solo'):
     return {kind:rows,'total':total}
 
 def library(c,req,res):
-    q=Query(req);user=req['user']
+    q=_query(c,req);user=req['user']
     if q.tab=='review' and res not in ('tracks','facets'):raise web.HTTPForbidden()
     result=dict(user=user,page=q.page,limit=q.limit)
     if q.tab=='video':
@@ -224,8 +270,14 @@ def artist(c,req):
     if not name or len(name)>120 or tab not in ('audio','video'):raise web.HTTPBadRequest()
     name=artist_label(name)
     lim=number(req.query.get('limit','60'),1,100)
-    base=' FROM xb_artist_members a JOIN xb_song s ON s.id=a.id WHERE a.name=? AND a.tab=?'
+    constraint='a.name=? AND a.tab=?'
     args=[name,tab]
+    keys=_genre_filter(c,req,tab)
+    if keys is not None:
+        sql,params=_membership(tab,'genre',keys)
+        constraint+=' AND a.id IN ('+sql+')'
+        args.extend(params)
+    base=' FROM xb_artist_members a JOIN xb_song s ON s.id=a.id WHERE '+constraint
     n,role,lo,hi,sync,covers,section=c.execute("SELECT count(*),max(a.role),min(nullif(s.year,0)),max(s.year),sum(s.lyric='synced'),sum(s.cover),a.artist_type"+base,args).fetchone()
     if not n:raise web.HTTPNotFound()
     albums=[dict(r) for r in c.execute("""SELECT coalesce(nullif(s.album,''),'未知专辑') name,max(s.year) year,count(*) count,
@@ -233,9 +285,9 @@ def artist(c,req):
     rows=c.execute('SELECT s.*'+base+' ORDER BY s.year DESC,s.title LIMIT ?',args+[lim])
     counts={k:Counter() for k in ('genre','decade','lang')}
     for axis,v,num in c.execute("""SELECT f.axis,f.value,count(*) FROM xb_artist_members a CROSS JOIN facet_member f ON a.id=f.id
-          WHERE a.name=? AND a.tab=? AND f.tab=a.tab AND f.axis IN ('genre','decade','lang') GROUP BY f.axis,f.value""",args):counts[axis][v]=num
+          WHERE """+constraint+" AND f.tab=a.tab AND f.axis IN ('genre','decade','lang') GROUP BY f.axis,f.value",args):counts[axis][v]=num
     return dict(name=name,artist_type=section,role=role,role_label=artist_sections.LABELS.get(section,ROLE_LABELS.get(role,role)),count=n,album_count=len(albums),synced=sync,covers=covers,
-        years=[lo,hi] if lo else [],genres=facet_rows('genre',counts['genre']),decades=facet_rows('decade',counts['decade']),
+        years=[lo,hi] if lo else [],genres=_genre_rows(counts['genre']),decades=facet_rows('decade',counts['decade']),
         langs=facet_rows('lang',counts['lang']),albums=albums,tracks=public(c,rows,req['user']),more=n>lim)
 
 def build(c,req,res):
@@ -245,20 +297,32 @@ def build(c,req,res):
         return dict(total_songs=n,total_artists=val(c,"SELECT count(distinct name) FROM xb_artist_members WHERE tab='audio'"),total_albums=al,
                     synced_lyrics=sy or 0,with_cover=co or 0,total_hours=round((d or 0)/3600,1))
     if res=='genres':
-        return [dict(value=k,name=k,label='未核实' if k==UNKNOWN else k,song_count=n,album_count=num) for k,n,num in c.execute(
-           "SELECT genre,count(*),count(distinct album) FROM xb_song WHERE tab='audio' GROUP BY genre ORDER BY count(*) desc") for k in [k or UNKNOWN]]
+        # Count a shared album only once even if it has several genre spellings.
+        labels={}
+        def shelf(raw):
+            if raw not in labels:labels[raw]=genre_groups.genre_label(raw)
+            return labels[raw]
+        c.create_function('xb_genre',1,shelf,deterministic=True)
+        return [dict(value=_genre_value(label),name=label,label=label,song_count=n,album_count=num)
+                for label,n,num in c.execute("""SELECT xb_genre(genre) g,count(*),count(distinct album)
+                    FROM xb_song WHERE tab='audio' GROUP BY g ORDER BY g=?,count(*) DESC,g""",
+                    (genre_groups.UNKNOWN,))]
     if res=='enjoy':
         count=number(req.query.get('count','36'),1,100);seed=req.query.get('seed','')[:64]
-        genre=req.query.get('genre','')[:60];exclude=[k for k in req.query.get('exclude','').split(',') if ID.fullmatch(k)][:220]
+        keys=_genre_filter(c,req)
+        exclude=[k for k in req.query.get('exclude','').split(',') if ID.fullmatch(k)][:220]
         sql=" FROM xb_song WHERE tab='audio' AND id NOT IN ("+marks(exclude)+")";args=exclude[:]
-        if genre:sql+=' AND genre=?';args.append('' if genre==UNKNOWN else genre)
+        if keys is not None:
+            subset,params=_membership('audio','genre',keys)
+            sql+=' AND id IN ('+subset+')'
+            args.extend(params)
         rng=random.Random(seed or int(time.time()//3600))
         # Seeded sampling over small IDs, never load the library documents.
         ids=[r[0] for r in c.execute('SELECT id'+sql,args)]
         items=public(c,(c.execute('SELECT * FROM xb_song WHERE id=?',(k,)).fetchone() for k in rng.sample(ids,min(len(ids),count))),req['user'])
-        return dict(items=items,total=len(items),seed=seed or 'hourly',mode='genre' if genre else 'daily_mix',message='已选取 %d 首歌曲'%len(items))
+        return dict(items=items,total=len(items),seed=seed or 'hourly',mode='genre' if keys is not None else 'daily_mix',message='已选取 %d 首歌曲'%len(items))
     if res=='explore':
-        q=Query(req);q.tab='audio';q.limit=12
+        q=_query(c,req,'audio');q.limit=12
         axes=axis_data(c,q,req['user']);board=[]
         if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='xb_card_art'").fetchone():
             # One seek per visible category instead of walking every song for each axis.
@@ -269,7 +333,11 @@ def build(c,req,res):
         else:
             art=c.execute("""SELECT f.axis,f.value,min(s.id) FROM xb_song s CROSS JOIN facet_member f ON s.id=f.id
                          WHERE s.tab='audio' AND s.cover=1 AND f.tab=s.tab GROUP BY f.axis,f.value""")
-        covers={(axis,value):key for axis,value,key in art if key}
+        covers={}
+        for axis,value,key in art:
+            if not key:continue
+            if axis=='genre':value=_genre_value(genre_groups.genre_label(value))
+            covers.setdefault((axis,value),key)
         for axis,title in (('source','按来源目录'),*EXPLORE_AXES):
             items=axes['facets'][axis]
             for item in items:item['cover_id']=covers.get((axis,item['value']),'')
@@ -312,7 +380,7 @@ def attach(app,db,guard=None):
             # Manual edits invalidate browse pages. Additive import batches use the short TTL.
             batch=db.execute("SELECT batch FROM studio_batches WHERE actor<>'AI 曲库核对' OR action<>'accept' ORDER BY rowid DESC LIMIT 1").fetchone() if db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='studio_batches'").fetchone() else None
-            key=(batch[0] if batch else '',*key)
+            key=('genre-v1',batch[0] if batch else '',*key)
             async with pages.stripes[hash(key)%len(pages.stripes)]:
                 page,source=await pages.get(key)
                 if page is not None:

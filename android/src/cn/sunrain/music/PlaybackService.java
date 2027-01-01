@@ -52,6 +52,10 @@ public final class PlaybackService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService images = Executors.newFixedThreadPool(2);
     private final ExecutorService bookmarks = Executors.newSingleThreadExecutor();
+    // Serialize actual starts in playback order. A slow server must not block a
+    // skip, playback startup, cover loads or local resume-point persistence.
+    private final ExecutorService history = Executors.newSingleThreadExecutor();
+    private boolean reportedStart;
     private long savedAt;
     private final BroadcastReceiver unplugged = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent intent) { pause(); }
@@ -207,6 +211,7 @@ public final class PlaybackService extends Service {
     private void select() { select(0); }
     private void select(int at) {
         current = queue.get(index);
+        reportedStart=false;
         direct=false;
         attempts=0;
         resumePoint=at;
@@ -402,6 +407,15 @@ public final class PlaybackService extends Service {
             try {
                 player.start();
                 playing = true;
+                if (!reportedStart && current.kind==Library.Section.TRACKS && library!=null && library.nativeAccess()) {
+                    reportedStart=true;
+                    Library owner=library;
+                    String id=current.id;
+                    history.execute(() -> {
+                        try { if (owner.nativeAccess()) owner.played(id); }
+                        catch (Exception ignored) { /* Optional on older servers and offline. */ }
+                    });
+                }
                 errorId = 0;
                 stableSince=SystemClock.elapsedRealtime();
                 main.removeCallbacks(checkpoint);
@@ -491,6 +505,7 @@ public final class PlaybackService extends Service {
         images.shutdownNow();
         opening.shutdownNow();
         bookmarks.shutdown();
+        history.shutdownNow();
         super.onDestroy();
     }
 }

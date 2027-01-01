@@ -53,7 +53,7 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
       <section class="st-scan" data-st="network" aria-label="联网刮削进度" hidden>
         <header><strong>联网刮削</strong><span data-st="phase"></span>${btn('toggleOnline','暂停联网')}</header>
         <div><span>联网任务</span><progress data-st="progress" aria-label="联网检查进度"></progress><b data-st="checked"></b></div>
-        <footer data-st="stats"></footer><small class="st-privacy" data-st="lyricSources"></small>
+        <footer data-st="stats"></footer><small class="st-privacy" data-st="pace"></small><small class="st-privacy" data-st="lyricSources"></small>
         <small class="st-privacy" data-st="coverSources"></small>
         <small class="st-privacy">仅统计补全任务。已有的本地歌词和封面不计入待查询。不发送音频、文件名、路径或账号凭据。</small><p class="st-attention" data-st="warning" hidden></p>
       </section>
@@ -87,6 +87,11 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
     toggle.disabled=toggling
     toggle.textContent=enabled?'暂停联网':'继续联网'
     find('phase').textContent=o.phase||(enabled?'运行中':'已暂停')
+    const speed=o.speed||{}
+    find('pace').textContent=[o.night_mode,'23:00–07:00 空闲时加速',
+      speed.untried!=null?'待首次查词 '+n(speed.untried)+' 首':'',
+      speed.per_hour?'近 '+Math.round(speed.window/60)+' 分钟每小时约查 '+n(speed.per_hour)+' 首':'',
+      speed.hours?'首轮预计还需 '+speed.hours+' 小时':''].filter(Boolean).join('　')
     const total=Number(o.checked||0)+Number(o.pending||0)
     find('progress').max=total||1
     find('progress').value=o.checked||0

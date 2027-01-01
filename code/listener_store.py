@@ -216,6 +216,8 @@ class ListenerStore:
                                    else 'INSERT OR IGNORE INTO list_tracks VALUES(?,?)',(target,key))
                     else:
                         raise web.HTTPBadRequest()
+            if req.get('native_ack'):
+                return web.json_response(dict(ok=True))
         fav=[r[0] for r in db.execute('SELECT id FROM favorites WHERE user=? ORDER BY rowid DESC',(user,))]
         recent=[r[0] for r in db.execute('SELECT id FROM history WHERE user=? ORDER BY at DESC LIMIT 200',(user,))]
         lists=[dict(id=n,name=name,ids=[r[0] for r in db.execute(

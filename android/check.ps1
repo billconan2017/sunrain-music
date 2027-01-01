@@ -27,3 +27,40 @@ $manifest=Get-Content -LiteralPath "$PSScriptRoot/AndroidManifest.xml" -Raw -Enc
 if ($manifest -match 'distractionOptimized|android\.car"' -or $auto -match 'Section\.VIDEOS' -or
     $auto -notmatch 'song\.kind!=Section\.TRACKS') { throw 'Check parked activity and audio-only Android Auto.' }
 Write-Output 'MV entry, lifecycle and automotive source checks passed.'
+
+# Android UI contracts complement the JVM tests for the Surface state machine.
+# A linked MV temporarily owns audio focus. It must never replace the queue,
+# restart a paused song or reset its position when the user closes the video.
+$service=Get-Content -LiteralPath "$java/PlaybackService.java" -Raw -Encoding utf8
+$pause=[regex]::Match($service,'(?s)\n    void pause\(\) \{.*?\r?\n    \}').Value
+$rotate=[regex]::Match($activity,'(?s)public void onConfigurationChanged\([^{]+\{.*?\r?\n    \}').Value
+$layout=[regex]::Match($activity,'(?s)private void rebuildLibrary\([^{]+\{.*?\r?\n    \}').Value
+$forbidden='music\.(end|go|skip|play|resume|toggle|seek|continueFrom)\('
+if ($activity -notmatch 'matchVideo\(music\.current\)' -or $activity -notmatch 'matchVideo\(selected\)' -or
+    $activity -notmatch 'server\.videosFor\(song\)' -or $play -notmatch 'video\.setOnDismissListener' -or
+    $pause -notmatch 'savePosition\(\)' -or $pause -notmatch 'player\.pause\(\)' -or
+    $pause -match 'queue\s*=|releasePlayer\(|current\s*=|player\.seekTo\(' -or
+    $play -match $forbidden -or $play -match 'select\(|expand\(') {
+    throw 'Opening and leaving a linked MV must preserve the paused song, position and queue.'
+}
+if ($manifest -notmatch 'configChanges="[^"]*orientation\|screenSize' -or
+    $rotate -notmatch 'video\.onConfigurationChanged\(\)' -or $rotate -notmatch 'rebuildLibrary\(false\)' -or
+    $layout -notmatch 'library\(api,true\)' -or $layout -notmatch 'progress\(\)' -or
+    ($layout+$rotate) -match $forbidden -or ($layout+$rotate) -match 'video\.dismiss\(|videoSession\.pause\(|tv\s*=' -or
+    $player -notmatch 'player\.setDisplay\(null\)' -or $player -notmatch 'player\.setDisplay\(holder\)') {
+    throw 'A rotation must only rebuild controls and rebind the current video output.'
+}
+if ($service -notmatch '(?s)player\.start\(\).*?if \(!reportedStart && current.kind==Library.Section.TRACKS.*?owner.played\(id\)' -or
+    $activity -notmatch 'server\.mineSongs\(view,playlist,start\)' -or $activity -notmatch 'server\.genres\(\)' -or
+    $activity -notmatch 'request!=pending' -or $activity -notmatch 'ui\.postDelayed\(timeout,9000\)') {
+    throw 'Personal library paging, playback history or cancellable selection contract missing.'
+}
+Write-Output 'Linked MV, orientation, queue, library and picker source checks passed.'
+if ($player -notmatch 'stage\.addView\(overlay,' -or $player -notmatch 'setContentView\(stage\)' -or
+    $player -notmatch 'bars\.hide\(WindowInsets\.Type.systemBars\(' -or
+    $player -notmatch 'main\.postDelayed\(hideControls,3200\)' -or
+    $player -notmatch 'VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING' -or
+    $player -notmatch 'if \(tv\) toggle\.requestFocus\(\)') {
+    throw 'Check phone video overlay, immersive playback, native crop mode and TV focus.'
+}
+Write-Output 'Full-window mobile MV and TV focus source checks passed.'

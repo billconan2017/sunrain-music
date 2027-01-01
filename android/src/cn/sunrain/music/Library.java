@@ -140,11 +140,11 @@ final class Library {
         private void check() throws InterruptedIOException {
             if (cancelled) throw new InterruptedIOException();
         }
-        List<Item> run(java.util.concurrent.Callable<List<Item>> read) throws Exception {
+        <T> T run(java.util.concurrent.Callable<T> read) throws Exception {
             owner.set(this);
             try {
                 check();
-                List<Item> found=read.call();
+                T found=read.call();
                 check();
                 return found;
             } finally { owner.remove(); }
@@ -333,7 +333,9 @@ final class Library {
         String bearer=webToken;
         if (closed || bearer==null) throw new Error(Issue.EXPIRED);
         try {
-            byte[] data=read(base+"/studio/api/"+route,body,1024*1024,bearer);
+            // The personal summary may include many thousands of track IDs.
+            int limit=body==null && route.equals("mine") ? 12*1024*1024 : 1024*1024;
+            byte[] data=read(base+"/studio/api/"+route,body,limit,bearer);
             return new JSONObject(new String(data,StandardCharsets.UTF_8));
         } catch (Error error) {
             if (error.issue==Issue.EXPIRED) expire(bearer);
@@ -388,6 +390,72 @@ final class Library {
             if (!entry.id.isEmpty() && !entry.name.isEmpty()) genres.add(entry);
         }
         return genres;
+    }
+    private static List<String> songIds(JSONArray rows) throws Exception {
+        if (rows==null) throw new Error(Issue.API);
+        List<String> ids=new ArrayList<>(rows.length());
+        for (int i=0;i<rows.length();i++) {
+            String id=rows.getString(i);
+            if (id.isEmpty() || id.equals("null")) throw new Error(Issue.API);
+            ids.add(id);
+        }
+        return ids;
+    }
+    static final class Playlist {
+        final int id;
+        final String name;
+        final List<String> ids;
+        Playlist(JSONObject obj) throws Exception {
+            id=obj.optInt("id",0);
+            name=obj.optString("name","").trim();
+            if (id<=0 || name.isEmpty()) throw new Error(Issue.API);
+            ids=songIds(obj.optJSONArray("ids"));
+        }
+    }
+    static final class Mine {
+        final List<String> favorites,recent;
+        final List<Playlist> lists=new ArrayList<>();
+        Mine(JSONObject obj) throws Exception {
+            favorites=songIds(obj.optJSONArray("favorites"));
+            recent=songIds(obj.optJSONArray("recent"));
+            JSONArray rows=obj.optJSONArray("lists");
+            if (rows==null) throw new Error(Issue.API);
+            for (int i=0;i<rows.length();i++) lists.add(new Playlist(rows.getJSONObject(i)));
+        }
+    }
+    Mine mine() throws Exception {
+        return new Mine(studio("mine",null));
+    }
+    List<Item> mineSongs(String view,int list,int offset) throws Exception {
+        boolean playlist="list".equals(view);
+        if ((playlist ? list<=0 : !("favorites".equals(view) || "recent".equals(view)))
+                || offset<0 || offset>Integer.MAX_VALUE-PAGE) throw new Error(Issue.API);
+        String route="mine?view="+view+(playlist?"&list="+list:"")
+                +"&_start="+offset+"&_end="+(offset+PAGE);
+        JSONArray rows=studio(route,null).optJSONArray("songs");
+        if (rows==null || rows.length()>PAGE) throw new Error(Issue.API);
+        // Preserve playlist order, including user-selected and recent tracks.
+        List<Item> items=parse(rows,true);
+        if ("favorites".equals(view)) for (Item song:items) song.favorite=true;
+        return items;
+    }
+    private void updateMine(JSONObject body) throws Exception {
+        if (!Boolean.TRUE.equals(studio("mine",body).opt("ok"))) throw new Error(Issue.API);
+    }
+    void createPlaylist(String name,String id) throws Exception {
+        name=name==null?"":name.trim();
+        if (name.isEmpty() || name.codePointCount(0,name.length())>48) throw new Error(Issue.API);
+        JSONObject body=new JSONObject().put("action","new").put("name",name);
+        if (id!=null && !id.isEmpty()) body.put("id",id);
+        updateMine(body);
+    }
+    void changePlaylist(int list,String id,boolean add) throws Exception {
+        if (list<=0 || id==null || id.isEmpty()) throw new Error(Issue.API);
+        updateMine(new JSONObject().put("action",add?"add":"remove").put("list",list).put("id",id));
+    }
+    void played(String id) throws Exception {
+        if (id==null || id.isEmpty()) throw new Error(Issue.API);
+        updateMine(new JSONObject().put("action","played").put("id",id));
     }
     boolean reportLyrics(String id) throws Exception {
         JSONObject reply=studio("lyrics/report",new JSONObject().put("id",id));

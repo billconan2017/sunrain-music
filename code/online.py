@@ -1,5 +1,6 @@
-"""One low-priority catalog writer with up to two concurrent metadata lookups."""
-import concurrent.futures,json,time,sqlite3,logging,threading
+"""One low-priority writer. Night mode overlaps more independent network waits."""
+import asyncio, concurrent.futures,json,time,sqlite3,logging,threading
+from collections import deque
 from contextlib import closing
 from pathlib import Path
 import cover_review, reindex, scan
@@ -35,6 +36,54 @@ def check():
     try:guard()
     except (Changed,OSError):raise Paused()
 
+class PlaybackWindow:
+    """Share only a busy-until time. No account, path, or listening data."""
+    def __init__(self):
+        self.pending=0
+        self.task=None
+        self.last=0
+
+    @staticmethod
+    def _mark(until):
+        with closing(connect()) as db, db:
+            db.execute("PRAGMA busy_timeout=400")
+            db.execute("""INSERT INTO state VALUES('stream_until',?)
+                ON CONFLICT(k) DO UPDATE SET v=excluded.v
+                WHERE CAST(v AS INTEGER)<CAST(excluded.v AS INTEGER)""",(str(until),))
+
+    async def _send(self):
+        try:
+            while self.pending>self.last:
+                until=self.pending
+                await asyncio.to_thread(self._mark,until)
+                self.last=until
+        except (sqlite3.Error,OSError):
+            logging.warning('Player activity marker unavailable')
+
+    def touch(self,duration=0):
+        # A phone may buffer the entire track in the first request.
+        try:seconds=min(14400,max(0,int(float(duration or 0))))
+        except (ValueError,TypeError,OverflowError):seconds=0
+        until=int(time.time())+max(300,seconds+60)
+        if until<=self.last+20:return
+        self.pending=max(until,self.pending)
+        if not self.task or self.task.done():
+            self.task=asyncio.create_task(self._send())
+
+
+def pace(c,now):
+    """Estimate a first pass, independent of hit rate, artwork and old misses."""
+    try:
+        samples=json.loads(state(c,'lyric_pace','[]'))
+        if not samples or not 0<=now-samples[-1][0]<=180:return {}
+        first,last=samples[0],samples[-1]
+        elapsed=last[0]-first[0]
+        seen=first[1]-last[1]
+        rate=round(seen*3600/elapsed) if elapsed>=600 and seen>=20 else None
+        return dict(untried=last[1],per_hour=rate,window=elapsed,
+                    hours=round(last[1]/rate,1) if rate and last[1] else None)
+    except (ValueError,TypeError,IndexError,KeyError):return {}
+
 def status(c):
     counts={(a,b):n for a,b,n in c.execute('SELECT status,kind,count(*) FROM xb_remote GROUP BY status,kind')}
     def count(k):return sum(n for (s,_),n in counts.items() if s==k)
@@ -48,7 +97,10 @@ def status(c):
     left=count('pending')+count('retry')
     phase='已暂停' if not enabled else '资源保护暂停' if state(c,'paused') else (
         '联网补全中' if count('pending') else '等待重试' if left else '等待本地检查')
+    now=int(time.time())
+    live=enabled and not state(c,'paused') and 0<=now-int(state(c,'heartbeat') or 0)<15
     return dict(enabled=enabled,phase=phase,checked=sum(counts.values())-left-count('skip')-count('local'),pending=left,
+        speed=pace(c,now) if live else {},night_mode=state(c,'night_mode') if live else '',
         lyrics=counts.get(('applied','lyrics'),0),covers=counts.get(('applied','cover'),0),
         lyric_pending=counts.get(('pending','lyrics'),0),lyric_retry=counts.get(('retry','lyrics'),0),
         lyric_skipped=counts.get(('skip','lyrics'),0),cover_pending=counts.get(('pending','cover'),0),
@@ -66,6 +118,7 @@ def status(c):
 
 def attach(app,c):
     setup(c);cover_review.attach(app,c)
+    with c:put(c,stream_until=max(int(time.time())+300,int(state(c,'stream_until') or 0)))
     async def toggle(req):
         if not req.get('admin'):raise web.HTTPForbidden()
         v=req['body'].get('enabled')
@@ -75,6 +128,7 @@ def attach(app,c):
             log(c,'online_toggle',req['user']+' '+str(v))
         return web.json_response(status(c))
     app.router.add_post('/api/admin/online',toggle)
+    return PlaybackWindow()
 
 BASE="""SELECT t.id,t.meta,t.tab,t.cover_key,t.has_candidate,t.lyric_status,
                f.path,f.ver,f.sig,f.stage,f.checked,f.attachments,l.doc,l.candidate,
@@ -266,20 +320,65 @@ class Online:
             import listen_order
             listen_order.load_corrections(c)
         self.c=c;self.fetch=Fetch(check)
-        self.pool=concurrent.futures.ThreadPoolExecutor(max_workers=2,thread_name_prefix='text-art')
+        self.pool=concurrent.futures.ThreadPoolExecutor(max_workers=3,thread_name_prefix='text-art')
         self.future=None;self.next=0;self.fresh=0;self.primary=0
-        self.extra=None
+        self.extra=None;self.third=None
+        self.quiet=deque(maxlen=140)
+        self.observed=0;self.mode=None;self.sample_at=0;self.refill=False
         self.wakeup=threading.Event()
     def wait(self):
         # The future callback only wakes the owner. It never touches SQLite.
-        self.wakeup.wait(.45 if self.future or self.extra else 3)
+        self.wakeup.wait(.12 if self.refill else .45 if self.future or self.extra or self.third else 3)
         self.wakeup.clear()
+    def sample(self,now):
+        if now<self.sample_at:return
+        self.sample_at=now+120
+        c=self.c
+        if not state(c,'remote_migrated'):return
+        left=c.execute("""SELECT count(*) FROM xb_remote WHERE status='pending'
+                          AND kind='lyrics' AND attempts=0""").fetchone()[0]
+        try:
+            samples=[[int(t),int(n)] for t,n in json.loads(state(c,'lyric_pace','[]'))
+                     if 0<now-int(t)<=3600]
+        except (ValueError,TypeError):samples=[]
+        if samples and (left>samples[-1][1] or now-samples[-1][0]>240):samples=[]
+        with c:put(c,lyric_pace=pack(samples[-30:]+[[now,left]]))
+
+    def slots(self,now):
+        c=self.c
+        hour=time.localtime(now).tm_hour
+        night=hour>=23 or hour<7
+        cpu=float(state(c,'host_cpu') or 100)
+        ram=float(state(c,'host_memory') or 100)
+        io=float(state(c,'host_iowait') or 100)
+        pressure=state(c,'scan_pressure')
+        busy=(pressure not in ('0','1') or cpu>=62 or ram>=87 or io>=15
+              or c.execute("SELECT 1 FROM xb_todo LIMIT 1").fetchone() is not None)
+        playing=now<int(state(c,'stream_until') or 0)
+        ready=(night and not busy and not playing and state(c,'stream_until')!=''
+               and 0<=now-int(state(c,'heartbeat') or 0)<8 and ram<86 and io<10
+               and not c.execute("SELECT 1 FROM xb_remote WHERE status='pending' AND priority>=90 LIMIT 1").fetchone())
+        if not ready or not 0<=now-self.observed<=8:self.quiet.clear()
+        if ready and self.observed!=now:self.quiet.append((now,cpu,io))
+        self.observed=now
+        while self.quiet and now-self.quiet[0][0]>128:self.quiet.popleft()
+        boost=(ready and self.quiet and now-self.quiet[0][0]>=120
+               and sum(s[1] for s in self.quiet)<50*len(self.quiet)
+               and sum(s[2] for s in self.quiet)<6*len(self.quiet))
+        mode=('播放优先' if playing else '负载保护' if busy else '夜间加速' if boost else
+              '夜间等待空闲' if night else '常速')
+        if self.mode!=mode:
+            self.mode=mode
+            with c:put(c,night_mode=mode)
+        return 1 if busy or playing else 3 if boost else 2
+
     def next_job(self,blocked=(),exclude=None):
         if len(blocked)==2:return
         where=' AND kind=?' if blocked else ''
         params=('cover' if 'lyrics' in blocked else 'lyrics',) if blocked else ()
-        if exclude is not None:
-            where+=' AND id<>?';params+= (exclude,)
+        if exclude:
+            ids=(exclude,) if isinstance(exclude,str) else tuple(exclude)
+            where+=' AND id NOT IN ('+','.join('?' for _ in ids)+')';params+=ids
         def head(extra=''):
             return self.c.execute("SELECT id,kind,attempts,priority,reason FROM xb_remote WHERE status='pending'"
                                   +extra+where+" ORDER BY priority DESC,due,rowid LIMIT 1",params).fetchone()
@@ -324,16 +423,20 @@ class Online:
     def tick(self):
         # Only this thread reads and commits jobs. Completed network calls
         # carry immutable snapshots and are checked again inside save().
-        if self.extra and (not self.future or (self.extra[0].done() and not self.future.done())):
-            prior=(self.future,self.job) if self.future else None
-            self.future,self.job=self.extra
-            self.extra=prior
+        active=[x for x in ((self.future,self.job) if self.future else None,self.extra,self.third) if x]
+        active.sort(key=lambda x:not x[0].done())
+        if active:self.future,self.job=active[0]
+        self.extra=active[1] if len(active)>1 else None
+        self.third=active[2] if len(active)>2 else None
+        self.refill=False
         done=self.future is not None and self.future.done()
         if not done and time.monotonic()<self.next:return
-        self.next=time.monotonic()+.24
+        self.next=time.monotonic()+.11
         c=self.c
         try:
-            if not allowed(c) or state(c,'paused') or (DATA/'pause').exists():return
+            if not allowed(c) or state(c,'paused') or (DATA/'pause').exists():
+                self.quiet.clear()
+                return
             if done:
                 f=self.future;self.future=None
                 k,kind,attempts,snapshot=self.job
@@ -352,19 +455,21 @@ class Online:
             self.seed()
             upgrade_lyrics(c)
             if not self.future:second_pass(c)
-            if self.extra and not self.future:
+            if not self.future and self.extra:
                 self.future,self.job=self.extra
-                self.extra=None
-            if self.extra:return
-            if self.future:
-                # Only overlap network waits when local analysis is idle,
-                # reserving CPU, disk and memory for playback and the NAS.
-                if (self.future.done() or state(c,'scan_pressure') not in ('0','1')
-                        or float(state(c,'host_cpu') or 100)>=62
-                        or float(state(c,'host_memory') or 100)>=87
-                        or float(state(c,'host_iowait') or 100)>=15
-                        or c.execute("SELECT 1 FROM xb_todo LIMIT 1").fetchone()):return
-            job=self.next_job(self.fetch.blocked(),self.job[0] if self.future else None)
+                self.extra,self.third=self.third,None
+            now=int(time.time())
+            limit=self.slots(now)
+            self.sample(now)
+            current=active[1:] if done else active
+            if len(current)>=limit or any(f.done() for f,_ in current):return
+            blocked=self.fetch.blocked()
+            exclude=tuple(ticket[0] for _,ticket in current)
+            # The extra night slot favors lyrics, without displacing a foreground job.
+            if limit==3 and len(current)==2 and 'lyrics' not in blocked:
+                job=self.next_job({'cover'},exclude)
+            else:job=None
+            if not job:job=self.next_job(blocked,exclude)
             if not job:return
             k,kind,attempts=job
             r=c.execute(BASE,(k,)).fetchone()
@@ -374,8 +479,10 @@ class Online:
             m=json.loads(r['meta'])
             ticket=k,kind,attempts,r
             future=self.pool.submit(getattr(self.fetch,kind),m)
-            if self.future:self.extra=future,ticket
+            if self.extra:self.third=future,ticket
+            elif self.future:self.extra=future,ticket
             else:self.future,self.job=future,ticket
+            self.refill=len(current)+1<limit
             future.add_done_callback(lambda _:self.wakeup.set())
         except Exception as e:
             c.rollback()
