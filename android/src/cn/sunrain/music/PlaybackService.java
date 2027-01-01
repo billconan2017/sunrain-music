@@ -41,6 +41,9 @@ public final class PlaybackService extends Service {
     private volatile int revision;
     private List<Item> queue = Collections.emptyList();
     private MediaPlayer player;
+    private MediaCache.Source source;
+    private boolean direct;
+    private final ExecutorService opening=Executors.newSingleThreadExecutor();
     private MediaSession session;
     private AudioManager audio;
     private AudioFocusRequest focus;
@@ -200,6 +203,7 @@ public final class PlaybackService extends Service {
     private void select() { select(0); }
     private void select(int at) {
         current = queue.get(index);
+        direct=false;
         attempts=0;
         resumePoint=at;
         savedAt=0;
@@ -286,6 +290,35 @@ public final class PlaybackService extends Service {
                 else if (info==MediaPlayer.MEDIA_INFO_BUFFERING_END) main.removeCallbacks(timeout);
                 return false;
             });
+            MediaCache disk=MediaCache.get(this);
+            if (!mp3 && !direct && disk.audio.limit()>0) {
+                MediaCache.Source stream=disk.open(library,current);
+                source=stream;
+                armTimeout();
+                opening.execute(() -> {
+                    try {
+                        stream.getSize();
+                        main.post(() -> {
+                            if (p!=player) return;
+                            try {
+                                p.setDataSource(stream);
+                                p.prepareAsync();
+                                armTimeout();
+                            } catch (RuntimeException ex) { fallback(); }
+                        });
+                    } catch (Exception ex) {
+                        main.post(() -> {
+                            if (p!=player) return;
+                            if (ex instanceof Library.Error && ((Library.Error)ex).issue==Library.Issue.EXPIRED) {
+                                releasePlayer();
+                                errorId=R.string.expired;
+                                pause();
+                            } else fallback();
+                        });
+                    }
+                });
+                return;
+            }
             p.setDataSource(this,android.net.Uri.parse(library.stream(current,mp3)),
                     Collections.singletonMap("android-allow-cross-domain-redirect","0"));
             p.prepareAsync();
@@ -322,6 +355,7 @@ public final class PlaybackService extends Service {
         buffering=false;
     }
     private void networkFailure() {
+        if (source!=null && !ready && wantPlay) { fallback(); return; }
         releasePlayer();
         if (!wantPlay || attempts>=3 || (converted && resumePoint>0)) { failClosed(); return; }
         buffering=true;
@@ -330,8 +364,13 @@ public final class PlaybackService extends Service {
         publish();
     }
     private void failed() {
+        if (source!=null && !ready && wantPlay) { fallback(); return; }
         if (!converted && !ready && resumePoint==0 && wantPlay) { prepare(true); return; }
         failClosed();
+    }
+    private void fallback() {
+        direct=true;
+        if (wantPlay) prepare(false); else releasePlayer();
     }
     private void failClosed() {
         releasePlayer();
@@ -380,7 +419,7 @@ public final class PlaybackService extends Service {
         int pos=position();
         if (pos>0) remember(new Library.Bookmark(current.id,current.title,converted?0:pos));
     }
-    private void pause() {
+    void pause() {
         savePosition();
         wantPlay = resumeAfterFocus = false;
         cancelRecovery();
@@ -414,6 +453,7 @@ public final class PlaybackService extends Service {
     private void releasePlayer() {
         cancelRecovery();
         ready = playing = buffering = waitingToSeek = false;
+        if (source!=null) { source.close(); source=null; }
         if (player != null) {
             MediaPlayer old = player;
             player = null;
@@ -444,6 +484,7 @@ public final class PlaybackService extends Service {
         unregisterReceiver(unplugged);
         session.release();
         images.shutdownNow();
+        opening.shutdownNow();
         bookmarks.shutdown();
         super.onDestroy();
     }

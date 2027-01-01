@@ -1,10 +1,10 @@
 """One low-priority scanner owns all SQLite changes; at most one outbound request."""
-import concurrent.futures,json,time,sqlite3,logging
+import concurrent.futures,json,time,sqlite3,logging,threading
 from contextlib import closing
 from pathlib import Path
 import cover_review, reindex, scan
 from libdb import state,put,log,pack,digest,access,guard,connect,Changed,DATA
-from remote_assets import eligible,Paused,Temporary,Fetch
+from remote_assets import eligible,Paused,Temporary,Cooling,Fetch
 from aiohttp import web
 
 def setup(c):
@@ -15,6 +15,8 @@ def setup(c):
             provider TEXT DEFAULT '', reason TEXT DEFAULT '', ts INTEGER DEFAULT 0, PRIMARY KEY(id,kind));
         CREATE INDEX IF NOT EXISTS xb_remote_pick ON xb_remote(status,priority DESC,due);
         CREATE INDEX IF NOT EXISTS xb_remote_due ON xb_remote(status,due);
+        CREATE INDEX IF NOT EXISTS xb_kind_pending ON xb_remote(kind,priority DESC,due) WHERE status='pending';
+        CREATE INDEX IF NOT EXISTS xb_kind_retry ON xb_remote(kind,due) WHERE status='retry';
         CREATE INDEX IF NOT EXISTS xb_remote_count ON xb_remote(status,kind,id);
         CREATE TABLE IF NOT EXISTS xb_online_log(id TEXT,kind TEXT,ts INTEGER,provider TEXT,record_id TEXT,
             revision TEXT,prior_meta TEXT,prior_doc TEXT,prior_key TEXT,PRIMARY KEY(id,kind,revision));
@@ -79,7 +81,10 @@ def enqueue(c,k,urgent=False):
         if (kind=='lyrics' and r['lyric_status'] in ('synced','static')) or (kind=='cover' and r['cover_key']):continue
         valid=needed(r,m,kind)
         pri=100 if urgent else 20
-        c.execute("INSERT OR IGNORE INTO xb_remote(id,kind,status,priority) VALUES(?,?,?,?)",
+        c.execute("""INSERT INTO xb_remote(id,kind,status,priority) VALUES(?,?,?,?)
+                     ON CONFLICT(id,kind) DO UPDATE SET status=excluded.status,due=0,
+                       priority=max(priority,excluded.priority),reason=''
+                     WHERE xb_remote.status='retry' AND xb_remote.reason='local_check'""",
                   (k,kind,'pending' if valid else 'skip',pri))
 
 def mark(c,k,kind,status,provider='',reason='',delay=0):
@@ -87,6 +92,22 @@ def mark(c,k,kind,status,provider='',reason='',delay=0):
     c.execute("""UPDATE xb_remote SET status=?,provider=?,reason=?,ts=?,due=?,attempts=attempts+1
               WHERE id=? AND kind=?""",(status,provider,reason,now,now+delay,k,kind))
     if status=='retry':put(c,net_error=reason)
+
+def defer(c,k,kind,reason,delay):
+    """Neither a blocked provider nor an unfinished local job is a failed lookup."""
+    now=int(time.time())
+    c.execute("""UPDATE xb_remote SET status='retry',ts=?,due=?,reason=?
+                 WHERE id=? AND kind=?""",(now,now+delay+1,reason,k,kind))
+
+def changed(c,k,kind,current=None):
+    if c.execute('SELECT 1 FROM xb_todo WHERE id=?',(k,)).fetchone():
+        defer(c,k,kind,'local_check',30)
+    elif (current and not current['edited'] and
+          needed(current,json.loads(current['meta']),kind)):
+        # The new local snapshot may already have committed while the old
+        # lookup was in flight. Discard the response and fetch against it anew.
+        defer(c,k,kind,'local_check',5)
+    else:mark(c,k,kind,'skip',reason='changed')
 
 def current_file(r,kind):
     """Validate the inventory outside the SQLite write transaction."""
@@ -104,7 +125,7 @@ def save(c,k,kind,original,data,snapshot,unchanged):
     r=c.execute(BASE,(k,)).fetchone()
     if (not r or r['meta']!=original or not needed(r,json.loads(original),kind)
             or any(r[field]!=snapshot[field] for field in ('path','ver','sig','attachments'))):
-        mark(c,k,kind,'skip',reason='changed');return
+        changed(c,k,kind,r);return
     if not data:
         mark(c,k,kind,'missing',reason='no_match');return
     m=json.loads(original)
@@ -146,19 +167,26 @@ class Online:
         self.c=c;self.fetch=Fetch(check)
         self.pool=concurrent.futures.ThreadPoolExecutor(max_workers=1,thread_name_prefix='text-art')
         self.future=None;self.next=0;self.fresh=0
-    def next_job(self):
-        # A limited provider should not block new lookups from another one.
-        # Always service foreground requests first. Use all slots if only retries remain.
-        pending=self.c.execute("""SELECT id,kind,attempts,priority FROM xb_remote WHERE status='pending'
-                                ORDER BY priority DESC,due,rowid LIMIT 1""").fetchone()
-        if not pending or (pending[3]<90 and self.fresh>=3):
-            retry=self.c.execute("""SELECT id,kind,attempts FROM xb_remote WHERE status='retry' AND due<=?
-                                   ORDER BY due,rowid LIMIT 1""",(int(time.time()),)).fetchone()
+        self.wakeup=threading.Event()
+    def wait(self):
+        # The future callback only wakes the owner. It never touches SQLite.
+        self.wakeup.wait(.45 if self.future else 3)
+        self.wakeup.clear()
+    def next_job(self,blocked=()):
+        if len(blocked)==2:return
+        where=' AND kind=?' if blocked else ''
+        params=('cover' if 'lyrics' in blocked else 'lyrics',) if blocked else ()
+        pending=self.c.execute("SELECT id,kind,attempts,priority FROM xb_remote WHERE status='pending'"
+                               +where+" ORDER BY priority DESC,due,rowid LIMIT 1",params).fetchone()
+        # Leave a slot for the oldest due job even under sustained foreground demand.
+        if not pending or self.fresh>=(8 if pending[3]>=90 else 3):
+            retry=self.c.execute("SELECT id,kind,attempts FROM xb_remote WHERE status='retry' AND due<=?"
+                                 +where+" ORDER BY due,rowid LIMIT 1",(int(time.time()),*params)).fetchone()
             if retry:
                 self.fresh=0
                 return retry
         if pending:
-            self.fresh=min(3,self.fresh+1)
+            self.fresh=min(8,self.fresh+1)
             return pending[:3]
     def seed(self):
         c=self.c
@@ -174,14 +202,16 @@ class Online:
                     c.execute("INSERT OR IGNORE INTO xb_remote(id,kind,status) VALUES(?,'local','local')",(r[0],))
             if len(rows)<45:put(c,remote_migrated=1)
     def tick(self):
-        if time.monotonic()<self.next:return
+        done=self.future is not None and self.future.done()
+        if not done and time.monotonic()<self.next:return
         self.next=time.monotonic()+.24
         c=self.c
         try:
-            if not allowed(c) or state(c,'paused'):return
-            self.seed()
+            if not allowed(c) or state(c,'paused') or (DATA/'pause').exists():return
             if self.future:
-                if not self.future.done():return
+                if not done:
+                    self.seed()
+                    return
                 f=self.future;self.future=None
                 k,kind,attempts,snapshot=self.job
                 try:
@@ -189,21 +219,25 @@ class Online:
                     unchanged=not data or current_file(snapshot,kind)
                     with c:
                         c.execute('BEGIN IMMEDIATE')
-                        if allowed(c):save(c,k,kind,snapshot['meta'],data,snapshot,unchanged)
+                        if allowed(c) and not state(c,'paused'):save(c,k,kind,snapshot['meta'],data,snapshot,unchanged)
                 except Paused:return
+                except Cooling as e:
+                    with c:defer(c,k,kind,str(e),e.delay)
                 except Exception as e:
                     why=str(e) if isinstance(e,Temporary) else '来源数据需重试 '+type(e).__name__
                     with c:mark(c,k,kind,'retry',reason=why,delay=min(43200,240*2**min(8,attempts)))
-            job=self.next_job()
+            self.seed()
+            job=self.next_job(self.fetch.blocked())
             if not job:return
             k,kind,attempts=job
             r=c.execute(BASE,(k,)).fetchone()
             if not r or not needed(r,json.loads(r['meta']),kind):
-                with c:mark(c,k,kind,'skip',reason='changed')
+                with c:changed(c,k,kind)
                 return
             m=json.loads(r['meta'])
             self.job=k,kind,attempts,r
             self.future=self.pool.submit(getattr(self.fetch,kind),m)
+            self.future.add_done_callback(lambda _:self.wakeup.set())
         except Exception as e:
             c.rollback()
             self.next=time.monotonic()+12

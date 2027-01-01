@@ -42,7 +42,7 @@ try {
     $version = $manifest.manifest.GetAttribute("versionName", "http://schemas.android.com/apk/res/android")
     if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid Android version name' }
     $variant = if ($DefaultServer) { '-local' } else { '' }
-    $out = "build\Sunrain-Music-$version$variant.apk"
+    $out = "build\Xibao-Music-$version$variant.apk"
     $tmp = 'build\work-' + [guid]::NewGuid().ToString('N').Substring(0,8)
     [IO.Directory]::CreateDirectory("$PSScriptRoot\$tmp\classes") | Out-Null
     [IO.Directory]::CreateDirectory("$PSScriptRoot\$tmp\gen") | Out-Null
@@ -59,7 +59,7 @@ try {
     & "$bin\jar.exe" cf "$tmp\app.jar" -C "$tmp\classes" .
     & "$bin\java.exe" -cp "$bt\lib\d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib $jar --output $tmp "$tmp\app.jar"
     $classes = & "$bt\dexdump.exe" -f "$tmp\classes.dex" | Select-String 'Class descriptor'
-    foreach ($className in "MainActivity","PlaybackService","CarBrowserService","Lyrics","LyricPane","Vault","Library","Skin","BuildOptions","Words") {
+    foreach ($className in "MainActivity","PlaybackService","CarBrowserService","Lyrics","LyricPane","Vault","Library","Skin","BuildOptions","Words","RangeStore","RangeReader","MediaCache","VideoPlayer","ParkingGuard") {
         if (!($classes -match "Lcn/sunrain/music/$className;")) { throw "Missing DEX class $className" }
     }
     # The allowlisted APK has a single DEX file. Fail closed on accidental embedded

@@ -16,11 +16,16 @@ public final class LibraryTest {
     private static String payload="", path="", query="";
     private static int code=200;
     private static String tailPage;
+    private static final String MV="0123456789abcdef0123456789abcdef";
+    private static final int STREAM_SIZE=1024*1024+31;
+    private static int ranges;
+    private static boolean invalidRange;
     private static void check(boolean ok) {
         if (!ok) throw new AssertionError("Failed check "+(count+1));
         count++;
     }
     private static class Connection extends HttpURLConnection {
+        int start,end;
         final ByteArrayOutputStream request=new ByteArrayOutputStream();
         Connection(URL url) { super(url); }
         @Override public void connect() {}
@@ -42,10 +47,16 @@ public final class LibraryTest {
                 check(!query.contains("unneeded") && !query.contains("u="));
             } else if (path.startsWith("/studio/api/")) {
                 check("Bearer unneeded".equals(getRequestProperty("X-ND-Authorization")));
-                check(query==null);
-                if (path.equals("/studio/api/genres")) {
+                if (path.equals("/studio/api/videos/"+MV+"/stream")) {
+                    check(query==null);
+                    return rangeStatus();
+                } else if (path.equals("/studio/api/artists") || path.equals("/studio/api/videos")) {
+                    check("GET".equals(getRequestMethod()) && query.contains("_start=") && query.contains("_end="));
+                } else if (path.equals("/studio/api/genres")) {
+                    check(query==null);
                     check(getRequestMethod().equals("GET") && request.size()==0);
                 } else {
+                    check(query==null);
                     check(path.equals("/studio/api/lyrics/report") && getRequestMethod().equals("POST"));
                     check("application/json".equals(getRequestProperty("Content-Type")));
                     String body=request.toString(StandardCharsets.UTF_8);
@@ -55,16 +66,103 @@ public final class LibraryTest {
                 check(getRequestProperty("X-ND-Authorization")==null);
                 check(query.contains("u=%E6%B5%8B+%2B%26") && query.contains("s=abc&t=def"));
                 check(!query.contains(PASS));
+                if (path.equals("/rest/stream.view")) return rangeStatus();
             }
             return code;
         }
+        private int rangeStatus() {
+            check(getRequestProperty("Accept-Encoding").equals("identity"));
+            String[] bytes=getRequestProperty("Range").substring(6).split("-");
+            start=Integer.parseInt(bytes[0]);
+            end=Integer.parseInt(bytes[1]);
+            check(start>=0 && end>=start && end<STREAM_SIZE);
+            ranges++;
+            return code==200?206:code;
+        }
+        @Override public String getHeaderField(String name) {
+            if (name.equals("Content-Range"))
+                return "bytes "+(invalidRange?start+1:start)+"-"+end+"/"+STREAM_SIZE;
+            if (name.equals("ETag")) return "fixture";
+            return null;
+        }
         @Override public InputStream getInputStream() {
+            if (getRequestProperty("Range")!=null) {
+                byte[] data=new byte[end-start+1];
+                for(int i=0;i<data.length;i++) data[i]=(byte)(start+i);
+                return new ByteArrayInputStream(data);
+            }
             String data=tailPage!=null && query!=null && query.contains("songOffset=300")?tailPage:payload;
             return new ByteArrayInputStream(data.getBytes(StandardCharsets.UTF_8));
         }
     }
     private static void success(String data) {
         payload="{\"subsonic-response\":{\"status\":\"ok\","+data+"}}";
+    }
+    private static void mediaTests(Library api,Library.Item audio) throws Exception {
+        payload="{\"artists\":[{\"id\":\"a &b\",\"name\":\"甲\",\"count\":12,\"coverArt\":\"mf-123\",\"initial\":\"J\"}]}";
+        Library.Item artist=api.browse(ARTISTS,"甲 &",60,"","","#").get(0);
+        check(artist.kind==ARTISTS && artist.songs==12 && artist.title.equals("甲") && artist.art.equals("mf-123"));
+        check(query.equals("title=%E7%94%B2+%26&_start=60&_end=120&initial=%23"));
+        payload="[]";
+        api.browse(TRACKS,"",0,"pop",artist.id);
+        check(query.endsWith("&sunrainGenre=pop&sunrainArtist=a+%26b"));
+        payload="{\"videos\":[{\"id\":\""+MV+"\",\"title\":\"test\",\"artist\":\"A\",\"size\":4294967296}]}";
+        Library.Item clip=api.videosFor(audio).get(0);
+        check(clip.kind==VIDEOS && clip.size==4294967296L && query.endsWith("&song=%E7%94%B2"));
+        check(api.videoStream(clip).equals(SERVER+"/studio/api/videos/"+MV+"/stream"));
+        api.browse(VIDEOS,"+&",0);
+        check(query.equals("title=%2B%26&_start=0&_end=60"));
+        payload="{\"videos\":[{\"id\":\"../../private\"}]}";
+        try { api.browse(VIDEOS,"",0); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.API); }
+        try { api.videoStream(artist); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.API); }
+        File parent=new File(System.getProperty("sunrain.testRoot","build"));
+        File root=java.nio.file.Files.createTempDirectory(parent.toPath(),"cache-test-").toFile();
+        File audioDir=new File(root,"a"),videoDir=new File(root,"v");
+        RangeStore songs=new RangeStore(audioDir,RangeStore.MIB),videos=new RangeStore(videoDir,2*RangeStore.MIB);
+        byte[] buffer=new byte[32];
+        try (RangeReader src=new RangeReader(api,clip,videos)) {
+            check(src.size()==STREAM_SIZE && ranges==1);
+            check(src.readAt(253,buffer,1,7)==7 && buffer[1]==-3 && buffer[7]==3);
+            check(src.readAt(0,buffer,0,1)==1 && ranges==2);
+            check(src.readAt(STREAM_SIZE-2,buffer,0,30)==2 && ranges==3);
+            check(src.readAt(STREAM_SIZE,buffer,0,1)==-1 && videos.used()==STREAM_SIZE);
+        }
+        try (RangeReader src=new RangeReader(api,clip,new RangeStore(videoDir,2*RangeStore.MIB))) {
+            check(src.readAt(9,buffer,0,8)==8 && ranges==4 && buffer[0]==9);
+        }
+        try (RangeReader src=new RangeReader(api,audio,songs)) {
+            check(src.readAt(0,buffer,0,2)==2 && ranges==6 && songs.used()==512*1024);
+            check(src.readAt(524288,buffer,0,2)==2 && songs.used()==RangeStore.MIB);
+            check(src.readAt(0,buffer,0,2)==2 && ranges==7);
+            check(src.readAt(STREAM_SIZE-1,buffer,0,2)==1 && songs.used()==524288+31);
+            check(src.readAt(0,buffer,0,2)==2 && ranges==8);
+        }
+        for (File block:audioDir.listFiles()) check(block.getName().matches("[0-9a-f]+-[0-9]+\\.bin"));
+        for (File block:videoDir.listFiles()) check(block.getName().matches("[0-9a-f]+-[0-9]+\\.bin"));
+        int previous=songs.generation();
+        songs.clear();
+        songs.write("old",buffer,4,previous);
+        check(songs.used()==0 && videos.used()==STREAM_SIZE);
+        videos.resize(0);
+        check(videos.used()==0);
+        invalidRange=true;
+        try (RangeReader src=new RangeReader(api,clip,videos)) { src.size(); throw new AssertionError(); }
+        catch (IOException expected) { check(videos.used()==0); }
+        invalidRange=false;
+        code=403;
+        try { api.browse(VIDEOS,"",0); throw new AssertionError(); }
+        catch (Library.Error denied) { check(denied.code==403 && api.nativeAccess()); }
+        code=401;
+        try (RangeReader src=new RangeReader(api,clip,videos)) { src.size(); throw new AssertionError(); }
+        catch (Library.Error expired) { check(expired.issue==Library.Issue.EXPIRED && !api.nativeAccess()); }
+        code=200;
+        check(audioDir.delete() && videoDir.delete() && root.delete());
+        payload=new JSONObject().put("username",NAME).put("subsonicSalt","abc")
+                .put("subsonicToken","def").put("token","unneeded").toString();
+        api.authorize(PASS);
+        check(api.nativeAccess() && !api.session().toString().contains("unneeded"));
     }
     public static void main(String[] args) throws Exception {
         URL.setURLStreamHandlerFactory(protocol -> new URLStreamHandler() {
@@ -85,6 +183,8 @@ public final class LibraryTest {
         check(query.endsWith("_start=0&_end=60") && page.size()==2);
         check(page.get(0).art.equals("al-a") && page.get(0).favorite && page.get(0).composer.equals("丙"));
         check(page.get(1).art.equals("mf-b") && !page.get(1).favorite);
+        mediaTests(api,page.get(0));
+        payload="[]";
         api.browse(TRACKS,"a+b&c",60);
         check(query.endsWith("_start=60&_end=120&title=a%2Bb%26c"));
         api.browse(TRACKS,"a+b&c",60,"+x &c");
@@ -124,6 +224,13 @@ public final class LibraryTest {
         check(page.size()==60 && page.get(0).title.equals("A") && page.get(59).title.equals("Z058"));
         check(api.browse(TRACKS,"",60).get(0).title.equals("Z059"));
         check(api.browse(TRACKS,"",300).size()==1);
+        Library restored=new Library(SERVER,api.session());
+        success("\"type\":\"sunrain\",\"searchResult3\":{\"song\":["+rows+"]}");
+        java.util.List<Library.Item> first=restored.browse(TRACKS,"",0);
+        check(first.size()==60 && first.get(0).title.equals("Z299") && query.contains("songOffset=0"));
+        success("\"type\":\"sunrain\",\"searchResult3\":{\"song\":[{\"id\":\"next\",\"title\":\"Next page\"}]}");
+        check(restored.browse(TRACKS,"",60000).get(0).id.equals("next") &&
+                query.contains("songOffset=60000") && query.contains("songCount=60"));
         tailPage=null;
         api.refreshIndex();
         String songs="{\"song\":[{\"id\":\"a &b\",\"title\":\"测试\",\"duration\":42,\"suffix\":\"flac\",\"coverArt\":\"c1\"}]}";
@@ -153,6 +260,12 @@ public final class LibraryTest {
         check(api.browse(FAVORITES,"",0).isEmpty() && path.equals("/rest/getStarred2.view"));
         success("\"lyricsList\":{\"structuredLyrics\":[{\"line\":[{\"value\":\"1\"},{\"value\":\"2\"}]}]}");
         check(api.lyrics(item).text.equals("1\n2") && path.equals("/rest/getLyricsBySongId.view"));
+        success("\"lyricsList\":{\"structuredLyrics\":[{\"displayTitle\":\"other\",\"line\":[{\"value\":\"A\"}]},"
+                +"{\"displayTitle\":\"测试\",\"line\":[{\"value\":\"B\"}]}]}");
+        check(api.lyrics(item).text.equals("B"));
+        success("\"lyricsList\":{\"structuredLyrics\":[{\"displayArtist\":\"other\",\"line\":[{\"value\":\"A\"}]}]}");
+        Library.Item labeled=new Library.Item(new JSONObject("{\"id\":\"qa\",\"title\":\"test\",\"artist\":\"artist\"}"),false);
+        check(api.lyrics(labeled).text.isEmpty());
         success("\"lyricsList\":{}");
         check(api.lyrics(item).text.isEmpty());
         success("\"user\":{\"username\":\""+NAME+"\"}");

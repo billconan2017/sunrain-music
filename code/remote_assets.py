@@ -1,6 +1,7 @@
 """Restricted metadata transport. Fetch only JSON records, lyric text and front JPEG/PNG artwork."""
 import os, re, json, time, math, unicodedata as ud, urllib.request as u, urllib.parse as p, urllib.error
 from collections import OrderedDict
+from email.utils import parsedate_to_datetime
 from lyric_lookup import SPECIAL, VERSION
 from phase2_lyrics import resolve
 from library_api import lang_code
@@ -12,6 +13,18 @@ def agent():
     return 'XibaoMusic/1.1' + (' ( '+contact+' )' if re.fullmatch(r'https://[a-zA-Z0-9._/-]{3,150}', contact) else '')
 
 class Temporary(Exception):pass
+class Cooling(Temporary):
+    """Provider is already cooling down. No HTTP request was attempted."""
+    def __init__(self,site,delay):
+        self.delay=max(1,math.ceil(delay))
+        super().__init__(site+' 暂时限流')
+
+def retry_seconds(value):
+    value=value.strip()
+    try:
+        delay=int(value) if value.isdigit() else math.ceil(parsedate_to_datetime(value).timestamp()-time.time())
+    except (TypeError,ValueError,OverflowError,OSError):delay=180
+    return max(60,min(86400,delay))
 class Paused(Exception):pass
 class Invalid(Exception):pass
 class NoRedirect(u.HTTPRedirectHandler):
@@ -89,13 +102,22 @@ class Fetch:
         self.gate=gate
         self.client=u.build_opener(u.ProxyHandler({}),NoRedirect())
         self.next={};self.cache=OrderedDict();self.bytes=0
+        self.cooldown={}
+    def blocked(self):
+        # Called by the scheduler only when the network thread is idle.
+        now=time.monotonic()
+        sites={name for name,end in self.cooldown.items() if end>now}
+        result=set()
+        if 'LRCLIB' in sites:result.add('lyrics')
+        if sites & {'网易云','网易云封面'} and sites & {'MusicBrainz','CAA'}:result.add('cover')
+        return result
     def raw(self,site,url,image=False):
         key=(site,url)
         if key in self.cache:
             self.cache.move_to_end(key);return self.cache[key]
         if not url.startswith('https://'):raise Invalid()
         start=time.monotonic()
-        if self.next.get(site,0)-start>8:raise Temporary(site+' 暂时限流')
+        if self.cooldown.get(site,0)>start:raise Cooling(site,self.cooldown[site]-start)
         time.sleep(max(0,self.next.get(site,0)-start))
         self.gate()
         self.next[site]=time.monotonic()+{'LRCLIB':1.6,'MusicBrainz':1.6,'网易云':2.2,'CAA':1.6}.get(site,1.25)
@@ -117,8 +139,7 @@ class Fetch:
                     self.gate();continue
                 if e.code in (404,400):return b''
                 if e.code in (403,429,503):
-                    retry=e.headers.get('Retry-After','')
-                    self.next[site]=time.monotonic()+max(60,min(86400,int(retry) if retry.isdigit() else 180))
+                    self.cooldown[site]=time.monotonic()+retry_seconds(e.headers.get('Retry-After',''))
                 raise Temporary(site+' HTTP '+str(e.code)) from None
             except (OSError,TimeoutError):raise Temporary(site+' 连接失败') from None
         else:raise Invalid()
@@ -131,10 +152,14 @@ class Fetch:
             self.bytes-=len(self.cache.popitem(last=False)[1])
         return raw
     def obj(self,site,base,**kwargs):
-        data=self.raw(site,base+('?' + p.urlencode(kwargs) if kwargs else ''))
+        url=base+('?' + p.urlencode(kwargs) if kwargs else '')
+        data=self.raw(site,url)
         if not data:return None
         try:return json.loads(data)
-        except (ValueError,UnicodeError):raise Temporary(site+' 响应异常')
+        except (ValueError,UnicodeError):
+            # Never replay an invalid 200 response indefinitely from the cache.
+            self.bytes-=len(self.cache.pop((site,url),b''))
+            raise Temporary(site+' 响应异常')
     def lyrics(self,m):
         api='https://lrclib.net/api/'
         results=self.obj('LRCLIB',api+'v2/search',track_name=m['title'],artist_name=m['artist'])
@@ -210,12 +235,19 @@ class Fetch:
     def cover(self,m):
         errors=[];alternate=None
         cn=re.search('[\u3400-\u9fff]',m['title']+m['artist'])
-        for source in ((self.netease,self.brainz) if cn else (self.brainz,self.netease)):
+        routes=((self.netease,'网易云','网易云封面'),(self.brainz,'MusicBrainz','CAA'))
+        for source,search,image in (routes if cn else reversed(routes)):
             try:
+                for site in (search,image):
+                    left=self.cooldown.get(site,0)-time.monotonic()
+                    if left>0:raise Cooling(site,left)
                 data=source(m)
                 if data and data['grade']=='exact':return data
                 if data:alternate=data
-            except Temporary as e:errors.append(str(e))
+            except Temporary as e:errors.append(e)
             except (Invalid,ValueError,TypeError,AttributeError,KeyError):continue
         if alternate:return alternate
-        if errors:raise Temporary(errors[0])
+        if errors:
+            for error in errors:
+                if not isinstance(error,Cooling):raise error
+            raise min(errors,key=lambda e:e.delay)

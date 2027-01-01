@@ -107,7 +107,7 @@ def commit_results(c,results):
 def urgent(c):
     return c.execute('SELECT 1 FROM xb_todo WHERE priority>=90 LIMIT 1').fetchone() is not None
 
-def read_batch(c,g):
+def read_batch(c,g,net=None):
     """A short read window, then one commit. Never sleep or do media I/O under a writer lock."""
     g.wait(c)
     limit=(6,5,2)[g.pressure()]
@@ -120,6 +120,11 @@ def read_batch(c,g):
         if r['priority']>=90:g.playing_until=monotonic()+45
         results.append(read_result(r))
         if r['priority']>=90 or (DATA/'pause').exists():break
+        if net and net.future and net.future.done():
+            # The I/O worker can finish during a slow batch. Commit its result
+            # between reads, never inside the local batch's write transaction.
+            if g.wait(c):return True
+            net.tick()
     # Re-check the mount and pause gate after slow media access. On a remount
     # or a manual pause discard the buffer and let the checkpoint drive a fresh read.
     try:guard()
@@ -197,7 +202,9 @@ def main():
         cursor='seed_'+kind;last=int(state(c,cursor,'0'))
         while True:
             g.wait(c);net.tick()
-            if urgent(c):read_batch(c,g)
+            if urgent(c):
+                read_batch(c,g,net)
+                g.wait(c);net.tick()
             rows=c.execute('select rowid,* from files where rowid>? and kind=? and stage=0 order by rowid limit 60',(last,kind)).fetchall()
             if not rows:break
             with c:
@@ -212,16 +219,16 @@ def main():
             if n%1200<60:print('indexed',n,flush=True)
             for _ in range(2):
                 g.wait(c);net.tick()
-                if not read_batch(c,g):break
+                if not read_batch(c,g,net):break
             sleep(.024)
     with c:put(c,phase='限速读取本地封面与歌词',seeded=int(time.time()))
     while True:
         g.wait(c);net.tick()
-        if not read_batch(c,g):break
+        if not read_batch(c,g,net):break
     with c:
         put(c,phase='本地刮削已完成',finished=int(time.time()))
         log(c,'local_done')
     print('local done',flush=True)
     while True:
-        g.wait(c);net.tick();sleep(.45 if net.future else 3)
+        g.wait(c);net.tick();net.wait()
 if __name__=='__main__':main()

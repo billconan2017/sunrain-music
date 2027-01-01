@@ -43,12 +43,20 @@ public final class MainActivity extends Activity {
     private int resumeTicket;
     private long studioOpened;
     private ImageButton playerHeart,playList;
+    private ImageButton videoButton;
     private TextView resumeCard, orderLabel, nextSong;
     private Exception pageFailure;
     private Lyrics lyricText;
     private boolean lyricFailed;
     private Item lyricFor;
     private String query="", genreId="", genreName="";
+    private String artistId="",artistName="",artistSearch="";
+    private String artistInitial="";
+    private TextView initialButton;
+    private TextView artistChip;
+    private VideoPlayer video;
+    private Dialog parking,authorization;
+    private int videoTicket;
     private TextView genreButton,earlier,later,offsetButton;
     private boolean splitPlayer;
     private ImageView smallArt;
@@ -124,6 +132,10 @@ public final class MainActivity extends Activity {
             query = saved.getString("query","");
             genreId=saved.getString("genreId","");
             genreName=saved.getString("genreName","");
+            artistId=saved.getString("artistId","");
+            artistName=saved.getString("artistName","");
+            artistSearch=saved.getString("artistSearch","");
+            artistInitial=saved.getString("artistInitial","");
             opened = saved.getBoolean("open");
             lyricMode = saved.getBoolean("lyrics");
         }
@@ -137,6 +149,10 @@ public final class MainActivity extends Activity {
         out.putString("query",query);
         out.putString("genreId",genreId);
         out.putString("genreName",genreName);
+        out.putString("artistId",artistId);
+        out.putString("artistName",artistName);
+        out.putString("artistSearch",artistSearch);
+        out.putString("artistInitial",artistInitial);
 
         out.putBoolean("open",opened);
         out.putBoolean("lyrics",lyricMode);
@@ -151,8 +167,15 @@ public final class MainActivity extends Activity {
         ui.removeCallbacks(clock);
         super.onStop();
     }
+    @Override public void onPause() {
+        videoTicket++;
+        if (parking!=null) parking.dismiss();
+        if (video!=null) video.dismiss();
+        super.onPause();
+    }
     @Override public void onDestroy() {
         if (queueSheet!=null) queueSheet.dismiss();
+        if (authorization!=null) authorization.dismiss();
         if (music != null) music.onChange = null;
         if (bound) unbindService(binding);
         ui.removeCallbacksAndMessages(null);
@@ -164,7 +187,9 @@ public final class MainActivity extends Activity {
     private void back() {
         if (opened && api!=null) expand(false);
 
-        else if (api!=null && section==Section.TRACKS && !query.isEmpty()) select(Section.TRACKS,"");
+        else if (api!=null && !query.isEmpty()) select(section,"");
+        else if (api!=null && !artistId.isEmpty()) select(Section.ARTISTS,artistSearch);
+        else if (api!=null && section!=Section.TRACKS) select(Section.TRACKS,"");
         else finish();
     }
 
@@ -318,6 +343,7 @@ public final class MainActivity extends Activity {
     private void login(String address,String account,CharSequence draft,boolean keep) {
         opened = lyricMode = false;
         genreId=genreName="";
+        artistId=artistName=artistSearch=artistInitial="";
         reporting.clear();
         lyricDelay=0;
         root.removeAllViews();
@@ -457,6 +483,7 @@ public final class MainActivity extends Activity {
                     music.repeat = false;
                     Vault.clear(this);
                     cache.evictAll();
+                    MediaCache.get(this).clear();
                     section = Section.TRACKS;
                     query = "";
                     updating.clear();
@@ -471,6 +498,149 @@ public final class MainActivity extends Activity {
                     tintedCover = null;
                     login();
                 }).show();
+    }
+    private static String formatBytes(long size) {
+        return size>=1024*RangeStore.MIB?String.format(Locale.ROOT,"%.1f GiB",size/(1024.0*RangeStore.MIB)):
+                String.format(Locale.ROOT,"%.1f MiB",size/(double)RangeStore.MIB);
+    }
+    private void cacheSettings() {
+        MediaCache disk=MediaCache.get(this);
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout panel=box(false);
+        scroll.addView(panel);
+        pad(panel,20,12);
+        TextView info=put(panel,text(s(R.string.cache_note),14,DIM,false),FILL,WRAP);
+        info.setLineSpacing(dp(3),1);
+        for (RangeStore store:new RangeStore[]{disk.audio,disk.video}) {
+            gap(panel,16);
+            String title=s(store==disk.audio?R.string.cache_audio:R.string.cache_video);
+            put(panel,line(title,16,TEXT,true),FILL,32);
+            TextView usage=put(panel,line(s(R.string.loading),14,DIM,false),FILL,32);
+            LinearLayout actions=put(panel,box(true),FILL,48);
+            TextView limit=put(actions,button(s(R.string.cache_limit),() -> {}),0,FILL,1);
+            put(actions,new Space(this),10,1);
+            TextView clear=put(actions,button(s(R.string.cache_clear),() -> {}),0,FILL,1);
+            Runnable update=() -> {
+                long used=store.used(),budget=store.limit();
+                String amount=formatBytes(used)+"  /  "+(budget==0?s(R.string.cache_off):formatBytes(budget));
+                post(() -> { usage.setText(amount); clear.setEnabled(used>0); clear.setAlpha(used>0?1f:.5f); });
+            };
+            disk.maintenance.execute(update);
+            clear.setOnClickListener(v -> {
+                clear.setEnabled(false);
+                disk.maintenance.execute(() -> { store.clear(); update.run(); });
+            });
+            limit.setOnClickListener(v -> {
+                int[] choices={0,128,256,512,1024,2048,4096};
+                int selected=0;
+                String[] labels=new String[choices.length];
+                for (int i=0;i<choices.length;i++) {
+                    long bytes=choices[i]*RangeStore.MIB;
+                    if (store.limit()==bytes) selected=i;
+                    labels[i]=i==0?s(R.string.cache_off):formatBytes(bytes);
+                }
+                new AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(labels,selected,(d,n) -> {
+                    d.dismiss();
+                    disk.maintenance.execute(() -> { disk.resize(store,choices[n]); update.run(); });
+                }).setNegativeButton(s(R.string.cancel),null).show();
+            });
+        }
+        new AlertDialog.Builder(this).setTitle(s(R.string.cache_title)).setView(scroll)
+                .setPositiveButton(s(R.string.close),null).show();
+    }
+    private void renew(Runnable after) {
+        Library server=api;
+        if (!active || server==null || authorization!=null) return;
+        if (server.nativeAccess()) { after.run(); return; }
+        EditText secret=entry(s(R.string.password),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        secret.setSaveEnabled(false);
+        secret.setAutofillHints(AUTOFILL_HINT_PASSWORD);
+        LinearLayout fields=box(false);
+        pad(fields,22,10);
+        put(fields,secret,FILL,54);
+        TextView note=put(fields,text("",13,DIM,false),FILL,WRAP);
+        securityNote(note,server.base);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(s(R.string.renew))
+                .setMessage(server.user+"  ·  "+server.base).setView(fields)
+                .setNegativeButton(s(R.string.cancel),null).setPositiveButton(s(R.string.sign_in),null).create();
+        authorization=dialog;
+        dialog.setOnDismissListener(d -> { secret.getText().clear(); authorization=null; });
+        dialog.show();
+        Button ok=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        ok.setOnClickListener(v -> {
+            if (api!=server || !ok.isEnabled()) return;
+            String password=secret.getText().toString();
+            secret.setEnabled(false);
+            ok.setEnabled(false);
+            requests.execute(() -> {
+                try {
+                    server.authorize(password);
+                    post(() -> {
+                        if (api!=server || !dialog.isShowing()) return;
+                        if (server.storageId!=null) try {
+                            Vault.save(this,server);
+                            Vault.remember(this,server,server.bookmark);
+                        } catch (Exception ignored) { toast(s(R.string.no_storage)); }
+                        dialog.dismiss();
+                        updateGenre();
+                        if (music!=null && music.browser!=null) music.browser.refresh();
+                        after.run();
+                    });
+                } catch(Exception error) {
+                    post(() -> {
+                        if (api!=server || !dialog.isShowing()) return;
+                        note.setTextColor(ERR);
+                        note.setText(problem(error));
+                        secret.setEnabled(true);
+                        ok.setEnabled(true);
+                    });
+                }
+            });
+        });
+    }
+    private void matchVideo(Item song) {
+        Library server=api;
+        if (server==null || music==null || music.current!=song) return;
+        if (!server.nativeAccess()) { renew(() -> matchVideo(song)); return; }
+        int ticket=++videoTicket;
+        toast(s(R.string.loading));
+        requests.execute(() -> {
+            try {
+                List<Item> found=server.videosFor(song);
+                post(() -> {
+                    if (!active || api!=server || ticket!=videoTicket || music==null || music.current!=song || !opened) return;
+                    if (found.isEmpty()) { toast(s(R.string.no_video)); return; }
+                    if (found.size()==1) { confirmVideo(found.get(0)); return; }
+                    String[] names=new String[found.size()];
+                    for (int n=0;n<names.length;n++) names[n]=found.get(n).title+"   ·   "+found.get(n).artist;
+                    new AlertDialog.Builder(this).setTitle(s(R.string.video_title)).setItems(names,
+                            (d,n) -> { if (api==server && ticket==videoTicket) confirmVideo(found.get(n)); })
+                            .setNegativeButton(s(R.string.cancel),null).show();
+                });
+            } catch(Exception error) {
+                post(() -> {
+                    if (api!=server || ticket!=videoTicket || !active) return;
+                    if (!server.nativeAccess()) renew(() -> matchVideo(song)); else toast(problem(error));
+                });
+            }
+        });
+    }
+    private void confirmVideo(Item clip) {
+        Library server=api;
+        if (server==null || !active || video!=null || parking!=null) return;
+        if (!server.nativeAccess()) { renew(() -> confirmVideo(clip)); return; }
+        int ticket=++videoTicket;
+        parking=new AlertDialog.Builder(this).setTitle(clip.title).setMessage(s(R.string.park_prompt))
+                .setNegativeButton(s(R.string.cancel),null)
+                .setPositiveButton(s(R.string.park_ok),(d,n) -> {
+                    if (!active || ticket!=videoTicket || api!=server || music==null || !server.nativeAccess()) return;
+                    music.pause();
+                    video=new VideoPlayer(this,server,clip,requests);
+                    video.setOnDismissListener(ignored -> { video=null; if (api==server) updateGenre(); });
+                    video.show();
+                }).create();
+        parking.setOnDismissListener(d -> parking=null);
+        parking.show();
     }
     private void carAccess() {
         if (CarBrowserService.enabled(this)) {
@@ -487,7 +657,7 @@ public final class MainActivity extends Activity {
         long now=SystemClock.elapsedRealtime();
         if (!showStudio || api==null || !api.nativeAccess() || now-studioOpened<1000) return;
         studioOpened=now;
-        try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(api.base+"/app/#/studio"))
+        try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(api.base+"/#studio"))
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(android.provider.Browser.EXTRA_APPLICATION_ID,getPackageName())); }
         catch (ActivityNotFoundException e) { toast(s(R.string.no_browser)); }
@@ -496,6 +666,8 @@ public final class MainActivity extends Activity {
         PopupMenu popup = new PopupMenu(this,anchor);
         if (showStudio && api.nativeAccess()) popup.getMenu().add(0,6,0,s(R.string.studio)).setContentDescription(s(R.string.open_studio));
         popup.getMenu().add(0,1,0,s(R.string.reload));
+        popup.getMenu().add(0,7,1,s(R.string.cache_title));
+        if (!api.nativeAccess()) popup.getMenu().add(0,8,1,s(R.string.renew));
         if (music.current!=null) popup.getMenu().add(0,2,1,s(R.string.stop_player));
         popup.getMenu().add(0,4,2,s(R.string.language_picker));
         popup.getMenu().add(0,5,3,s(R.string.car_allow)).setCheckable(true).setChecked(CarBrowserService.enabled(this));
@@ -508,6 +680,8 @@ public final class MainActivity extends Activity {
                 case 3: logout(); break;
                 case 4: switchLibraryLanguage(); break;
                 case 5: carAccess(); break;
+                case 7: cacheSettings(); break;
+                case 8: renew(() -> library(api)); break;
             }
             return true;
         });
@@ -532,6 +706,8 @@ public final class MainActivity extends Activity {
         LinearLayout identity=put(header,box(false),broad?160:0,FILL,broad?0:1);
         identity.setPadding(dp(6),0,0,0);
         TextView brand=put(identity,line(s(R.string.app_name),22,TEXT,true),FILL,WRAP);
+        brand.setSingleLine(true);
+        brand.setEllipsize(android.text.TextUtils.TruncateAt.END);
         brand.setAutoSizeTextTypeUniformWithConfiguration(14,22,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         orderLabel=compact?null:put(identity,line(s(R.string.by_title),12,DIM,false),FILL,WRAP);
         LinearLayout bar=box(true);
@@ -554,6 +730,8 @@ public final class MainActivity extends Activity {
         genreButton=put(bar,button("",this::pickGenre),Words.english()?94:85,FILL);
         genreButton.setAutoSizeTextTypeUniformWithConfiguration(11,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         genreButton.setCompoundDrawablesRelative(null,null,glyph(R.drawable.down,MINT,14),null);
+        initialButton=put(bar,button("A–Z",this::initialPicker),74,FILL);
+        initialButton.setCompoundDrawablesRelative(null,null,glyph(R.drawable.down,MINT,14),null);
         if (!server.nativeAccess()) genreId=genreName="";
         updateGenre();
         search = put(bar,entry(s(R.string.search_hint),InputType.TYPE_CLASS_TEXT),0,FILL,1);
@@ -564,7 +742,7 @@ public final class MainActivity extends Activity {
         search.setOnEditorActionListener((v,id,event) -> { search(); return true; });
         clearSearch=put(bar,icon(R.drawable.clear,s(R.string.clear_search),() -> {
             search.setText("");
-            if (section==Section.TRACKS && !query.isEmpty()) select(Section.TRACKS,"");
+            if (!query.isEmpty()) select(searchSection(),"");
         }),42,46);
         pad(clearSearch,11,11);
         clearSearch.setColorFilter(DIM);
@@ -583,11 +761,16 @@ public final class MainActivity extends Activity {
         LinearLayout actions=put(home,box(true),FILL,broad?54:48);
         tabs=put(actions,box(true),0,FILL,1);
         tabs.setBaselineAligned(false);
-        String[] titles={s(R.string.songs),s(R.string.favorites),s(R.string.shuffle)};
+        String[] titles={s(R.string.songs),s(R.string.artists),s(R.string.favorites),"MV",s(R.string.shuffle)};
         for (int i=0;i<titles.length;i++) {
             Section tab=Section.values()[i];
-            TextView switcher=put(tabs,button(titles[i],() -> select(tab,"",tab==Section.RANDOM)),0,FILL,1);
-            pad(switcher,4,0);
+            TextView switcher=put(tabs,button(titles[i],() -> {
+                artistId=artistName="";
+                artistInitial="";
+                select(tab,"",tab==Section.RANDOM);
+            }),0,FILL,1);
+            pad(switcher,1,0);
+            switcher.setContentDescription(titles[i]);
             switcher.setAutoSizeTextTypeUniformWithConfiguration(11,broad?18:16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         }
         put(actions,new Space(this),9,1);
@@ -596,9 +779,17 @@ public final class MainActivity extends Activity {
         accent(playList,size/2);
         playList.setColorFilter(INK);
         gap(home,compact?3:8);
+        artistChip=put(home,button("",() -> select(Section.ARTISTS,artistSearch)),FILL,48);
+        artistChip.setGravity(Gravity.CENTER_VERTICAL);
+        lead(artistChip,R.drawable.back,MINT,22);
+        artistChip.setBackground(surface(0xff13353b,0xff152536,dp(12),0xff284452));
+        pad(artistChip,14,0);
         hint = put(home,text("",15,DIM,false),FILL,0,1);
         hint.setGravity(Gravity.CENTER);
-        hint.setOnClickListener(v -> select(section,query));
+        hint.setOnClickListener(v -> {
+            if (needsAuth()) renew(() -> library(api));
+            else select(section,query);
+        });
         list = put(home,new ListView(this),FILL,0,1);
         list.setDivider(null);
         list.setVerticalScrollBarEnabled(false);
@@ -636,10 +827,35 @@ public final class MainActivity extends Activity {
         refresh();
         expand(opened && music.current!=null);
     }
+    private void initialPicker() {
+        keyboardOff();
+        AlertDialog.Builder sheet=new AlertDialog.Builder(this).setTitle(s(R.string.artists));
+        LinearLayout panel=box(false);
+        pad(panel,14,6);
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(panel);
+        AlertDialog popup=sheet.setView(scroll).setNegativeButton(s(R.string.cancel),null).create();
+        String alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ#";
+        for (int i=0;i<28;i++) {
+            if (i%5==0) put(panel,box(true),FILL,50);
+            LinearLayout row=(LinearLayout)panel.getChildAt(panel.getChildCount()-1);
+            String letter=i==0?"":alphabet.substring(i-1,i);
+            TextView option=put(row,button(i==0?"A–Z":letter,() -> {
+                popup.dismiss();
+                artistInitial=letter;
+                select(Section.ARTISTS,search.getText().toString().trim());
+            }),0,48,1);
+            if (artistInitial.equals(letter)) { accent(option,16); option.setTextColor(INK); }
+            else paint(option,Color.TRANSPARENT,16);
+        }
+        popup.show();
+    }
     private void updateGenre() {
-        boolean allowed=api!=null && api.nativeAccess();
+        boolean allowed=api!=null && api.nativeAccess() && section!=Section.VIDEOS && section!=Section.ARTISTS;
 
         genreButton.setVisibility(allowed?VISIBLE:GONE);
+        initialButton.setVisibility(section==Section.ARTISTS?VISIBLE:GONE);
+        initialButton.setText(artistInitial.isEmpty()?"A–Z":artistInitial);
         String label=genreId.isEmpty()?s(R.string.genres):genreName;
         genreButton.setText(label);
         genreButton.setContentDescription(genreId.isEmpty()?label:s(R.string.genres)+" · "+label);
@@ -689,11 +905,17 @@ public final class MainActivity extends Activity {
             }
         });
     }
+    private Section searchSection() {
+        return section==Section.VIDEOS || section==Section.ARTISTS?section:Section.TRACKS;
+    }
+    private boolean needsAuth() {
+        return api!=null && !api.nativeAccess() && (section==Section.ARTISTS || section==Section.VIDEOS || !artistId.isEmpty());
+    }
     private final Runnable typeAhead=() -> {
         if (search==null || api==null || !active || opened || !search.hasFocus()) return;
         String term=search.getText().toString().trim();
-        if (section==Section.TRACKS && term.equals(query)) return;
-        section=Section.TRACKS;
+        if (section==searchSection() && term.equals(query)) return;
+        section=searchSection();
         query=term;
         highlightTab(section);
         items.clear();
@@ -702,14 +924,15 @@ public final class MainActivity extends Activity {
     private void search() {
         ui.removeCallbacks(typeAhead);
         String term=search.getText().toString().trim();
-        if (section==Section.TRACKS && query.equals(term) && pageFailure==null) {
+        if (section==searchSection() && query.equals(term) && pageFailure==null) {
             keyboardOff(); search.clearFocus(); return;
         }
-        select(Section.TRACKS,term);
+        select(searchSection(),term);
     }
     private void select(Section tab,String value) { select(tab,value,false); }
     private void select(Section tab,String value,boolean autoPlay) {
         section=tab;
+        if (tab!=Section.TRACKS) artistId=artistName="";
         if (tab!=Section.TRACKS || !api.nativeAccess()) genreId=genreName="";
         query=value;
         displaySection(tab,value);
@@ -720,28 +943,45 @@ public final class MainActivity extends Activity {
         ui.removeCallbacks(typeAhead);
         keyboardOff();
         search.clearFocus();
-        search.setText(tab==Section.TRACKS?value:"");
+        search.setText(value);
         highlightTab(tab);
     }
     private void highlightTab(Section tab) {
         updateGenre();
-        if (orderLabel!=null) orderLabel.setText(s(tab==Section.RANDOM?R.string.shuffle:R.string.by_title));
+        artistChip.setVisibility(artistId.isEmpty()?GONE:VISIBLE);
+        artistChip.setText(artistName+"   ·   "+s(R.string.artists));
+        search.setHint(s(tab==Section.ARTISTS?R.string.find_artist:tab==Section.VIDEOS?R.string.find_video:R.string.search_hint));
+        if (orderLabel!=null) orderLabel.setText(s(tab==Section.RANDOM?R.string.shuffle:
+                tab==Section.ARTISTS?R.string.artists:tab==Section.VIDEOS?R.string.video_title:R.string.by_title));
         for (int i=0;i<tabs.getChildCount();i++) {
             TextView t=(TextView)tabs.getChildAt(i);
-            boolean checked=i==tab.ordinal();
+            boolean checked=i==(artistId.isEmpty()?tab:Section.ARTISTS).ordinal();
             paint(t,checked?0xff163139:Color.TRANSPARENT,12);
             t.setTextColor(checked?MINT:DIM);
-            if (getResources().getConfiguration().screenWidthDp>=(Words.english()?420:350) &&
+            if (getResources().getConfiguration().screenWidthDp>=(Words.english()?610:510) &&
                     getResources().getConfiguration().fontScale<=1.15f) {
-                int[] icons={R.drawable.tracks,R.drawable.heart,R.drawable.shuffle};
+                int[] icons={R.drawable.tracks,R.drawable.person,R.drawable.heart,R.drawable.video,R.drawable.shuffle};
                 lead(t,icons[i],checked?MINT:DIM,18);
                 t.setCompoundDrawablePadding(dp(5));
+            } else if (Words.english() && getResources().getConfiguration().screenWidthDp<430 &&
+                    (i==Section.FAVORITES.ordinal() || i==Section.RANDOM.ordinal())) {
+                t.setText("");
+                lead(t,i==Section.FAVORITES.ordinal()?R.drawable.heart:R.drawable.shuffle,checked?MINT:DIM,22);
+                t.setCompoundDrawablePadding(0);
+                if (t.getTag()==null) {
+                    t.setTag(Boolean.TRUE);
+                    t.addOnLayoutChangeListener((v,l,top,r,b,ol,ot,or,ob) -> {
+                        int inset=Math.max(0,(r-l-dp(22))/2);
+                        if (v.getPaddingStart()!=inset) v.setPaddingRelative(inset,0,0,0);
+                    });
+                }
             }
             t.setSelected(checked);
         }
     }
     private void renderPage() {
         boolean empty=items.isEmpty();
+        playList.setVisibility(section==Section.ARTISTS || section==Section.VIDEOS?GONE:VISIBLE);
         playList.setEnabled(!empty);
         playList.setAlpha(empty?0.42f:1f);
         list.setVisibility(empty?GONE:VISIBLE);
@@ -749,7 +989,12 @@ public final class MainActivity extends Activity {
         if (empty) {
             hint.setEnabled(!loading);
             if (loading) hint.setText(s(R.string.loading_library));
+            else if (needsAuth()) hint.setText(s(R.string.renew_prompt)+"\n"+s(R.string.renew));
+            else if (pageFailure instanceof Library.Error && ((Library.Error)pageFailure).code==404)
+                hint.setText(s(R.string.server_update)+"\n"+s(R.string.retry));
             else if (pageFailure!=null) hint.setText(problem(pageFailure)+"\n"+s(R.string.retry));
+            else if (section==Section.VIDEOS || section==Section.ARTISTS)
+                hint.setText(s(section==Section.ARTISTS?R.string.no_artists:R.string.no_video));
             else hint.setText(s(section==Section.FAVORITES?R.string.empty_favorites:
                     query.isEmpty()?R.string.empty_library:R.string.no_results));
         } else {
@@ -766,13 +1011,13 @@ public final class MainActivity extends Activity {
         int ticket=++pageId, start=more?nextOffset:0, previousSize=items.size();
         Library server = api;
         Section tab = section;
-        String term=query, filter=genreId;
+        String term=query, filter=genreId,person=artistId,initial=artistInitial;
         loading=true;
         pageFailure=null;
         renderPage();
         requests.execute(() -> {
             try {
-                List<Item> batch=server.browse(tab,term,start,filter);
+                List<Item> batch=server.browse(tab,term,start,filter,person,initial);
                 post(() -> {
                     if (ticket!=pageId || api!=server) return;
                     if (more) {
@@ -783,7 +1028,7 @@ public final class MainActivity extends Activity {
                     loading=false;
                     updateGenre();
                     nextOffset=start+batch.size();
-                    hasMore=tab==Section.TRACKS && batch.size()==Library.PAGE && items.size()>previousSize;
+                    hasMore=tab!=Section.RANDOM && tab!=Section.FAVORITES && batch.size()==Library.PAGE && items.size()>previousSize;
                     renderPage();
                     if (!more) list.setSelection(0);
                     if (autoPlay && active && !items.isEmpty()) playAt(0);
@@ -798,6 +1043,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     pageFailure=e;
+                    if (needsAuth()) items.clear();
                     renderPage();
                 });
             }
@@ -810,6 +1056,14 @@ public final class MainActivity extends Activity {
         resumeTicket++;
         resuming=false;
         Item item=items.get(index);
+        if (item.kind==Section.ARTISTS) {
+            artistId=item.id;
+            artistName=item.title;
+            artistSearch=query;
+            select(Section.TRACKS,"");
+            return;
+        }
+        if (item.kind==Section.VIDEOS) { confirmVideo(item); return; }
         if (item==music.current) {
             if (!music.requested()) music.toggle();
         } else {
@@ -919,7 +1173,8 @@ public final class MainActivity extends Activity {
             pad(heart,wide?15:13,wide?15:13);
         }
         void show(Item song,int index) {
-            boolean current=music!=null && music.current!=null && music.current.id.equals(song.id);
+            boolean artistRow=song.kind==Section.ARTISTS,videoRow=song.kind==Section.VIDEOS;
+            boolean current=song.kind==Section.TRACKS && music!=null && music.current!=null && music.current.id.equals(song.id);
             paint(this,current?0xff122c33:Color.TRANSPARENT,12);
             title.setTextColor(current?MINT:TEXT);
             title.setCompoundDrawablesRelative(null,null,null,null);
@@ -930,7 +1185,22 @@ public final class MainActivity extends Activity {
             time.setText(song.duration>0?time(song.duration*1000):"");
             time.setTextColor(current?MINT:DIM);
             time.setFontFeatureSettings("tnum");
-            favoriteButton(heart,song);
+            if (artistRow || videoRow) {
+                if (artistRow) artist.setText(count(R.plurals.track_count,song.songs));
+                if (videoRow) lead(title,R.drawable.video,MINT,19);
+                time.setText(artistRow?song.artist:song.size>0?formatBytes(song.size):"MV");
+                time.setTextColor(MINT);
+                heart.setImageResource(artistRow?R.drawable.back:R.drawable.play);
+                heart.setRotation(artistRow?180:0);
+                heart.setContentDescription(s(artistRow?R.string.songs:R.string.video_title));
+                heart.setColorFilter(MINT);
+                heart.setEnabled(true);
+                heart.setAlpha(1);
+                heart.setOnClickListener(v -> performClick());
+            } else {
+                heart.setRotation(0);
+                favoriteButton(heart,song);
+            }
             thumbnail(this,song);
             setOnClickListener(v -> {
                 if (index<items.size() && items.get(index)==song) playAt(index);
@@ -1021,6 +1291,11 @@ public final class MainActivity extends Activity {
         queue.setAutoSizeTextTypeUniformWithConfiguration(11,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         lead(queue,R.drawable.queue,MINT,20);
         paint(queue,Color.TRANSPARENT,16);
+        videoButton=put(top,icon(R.drawable.video,s(R.string.match_video),() -> {
+            if (music!=null && music.current!=null) matchVideo(music.current);
+        }),48,48);
+        videoButton.setColorFilter(MINT);
+        videoButton.setVisibility(width>=370?VISIBLE:GONE);
         ImageButton more=put(top,icon(R.drawable.more,s(R.string.more_options),() -> {}),48,48);
         more.setOnClickListener(this::playerMenu);
 
@@ -1178,6 +1453,16 @@ public final class MainActivity extends Activity {
         if (music==null || music.current==null || api==null) return;
         Item selected=music.current;
         PopupMenu menu=new PopupMenu(this,anchor);
+        if (videoButton.getVisibility()!=VISIBLE) menu.getMenu().add(s(R.string.match_video)).setOnMenuItemClickListener(item -> {
+            if (music!=null && music.current==selected) matchVideo(selected);
+            return true;
+        });
+        if (!selected.artist.isEmpty()) menu.getMenu().add(s(R.string.find_artist)).setOnMenuItemClickListener(item -> {
+            expand(false);
+            artistInitial="";
+            select(Section.ARTISTS,selected.artist);
+            return true;
+        });
         menu.getMenu().add(s(R.string.song_info)).setOnMenuItemClickListener(item -> {
             if (music!=null && music.current==selected) songInformation();
             return true;
@@ -1486,6 +1771,7 @@ public final class MainActivity extends Activity {
     }
     private void refresh() {
         if (api==null || music==null || home==null) return;
+        if (video!=null && music.requested()) video.dismiss();
         Item song=music.current;
         if (lyricFor!=null && lyricFor!=song) {
             lyricId++;

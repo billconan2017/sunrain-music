@@ -15,6 +15,19 @@ if STUDIO:
         'sunrain.js','listen.css','icons.js','studio.js','studio.css','scenes.js',
         'deck.js','deck-engine.js','deck.css','accounts-ui.js')}}
 TYPES={'mp3':'audio/mpeg','flac':'audio/flac','mp4':'video/mp4','avi':'video/x-msvideo','dat':'video/mpeg','mpg':'video/mpeg','wav':'audio/wav','ogg':'audio/ogg','wma':'audio/x-ms-wma','ape':'audio/ape','m4a':'audio/mp4'}
+def scan_window(db,summary,rt,wall):
+    """Ten elapsed minutes. Ignore externally registered videos and stale workers."""
+    start=wall-600
+    recent=db.execute("""SELECT count(*) FROM files
+        WHERE checked>0 AND checked>? AND checked<=? AND kind='audio'""",(start,wall)).fetchone()[0]
+    fresh=0<=wall-int(rt.get('heartbeat') or 0)<60
+    remaining=max(0,summary['files']-summary['done'])
+    # A full first interval and enough observations prevent unstable startup ETAs.
+    mature=recent>=20 and db.execute("SELECT 1 FROM files WHERE checked>0 AND checked<=? LIMIT 1",(start,)).fetchone()
+    running=fresh and not summary['paused']
+    return dict(window_s=600,audio_per_min=recent/10,heartbeat_ok=fresh,
+                remaining_min=(remaining*10+recent-1)//recent if mature and running and remaining else None)
+
 def reply(**x):return web.json_response(x)
 def span(value,size):
     if not value:return 0,size-1
@@ -145,6 +158,8 @@ def build():
                  paused=bool(rt.get('paused')),pause_reason=rt.get('paused',''),parser_ver=rt.get('parser_ver',''),
                  cpu=rt.get('host_cpu','—'),ram=rt.get('host_memory','—'),recheck=0)
         if s['paused']:s['phase']={'memory':'内存保护 · 等待降到 86% 以下','cpu':'等待处理器空闲','source':'检查只读挂载','manual':'手动暂停'}.get(s['pause_reason'],'暂停')
+        if STUDIO:
+            s['window']=scan_window(db,s,rt,int(time.time()))
         cached.update(next=now+6,value=s)
         return s
     async def progress(req):

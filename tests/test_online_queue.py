@@ -1,0 +1,154 @@
+"""Local fixtures only: no media opens, worker threads or network requests."""
+from concurrent.futures import Future
+from contextlib import ExitStack
+from email.utils import formatdate
+import json
+import os
+import sqlite3
+import sys
+import time
+import unittest
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+
+with ExitStack() as imports:
+    if os.name == 'nt':
+        imports.enter_context(patch.dict(sys.modules, fcntl=object()))
+        for name in ('O_NOATIME', 'O_NOFOLLOW', 'O_DIRECTORY', 'O_CLOEXEC'):
+            if not hasattr(os, name):
+                imports.enter_context(patch.object(os, name, 0, create=True))
+    import online
+    import remote_assets as remote
+    import worker
+
+
+class QueueTest(unittest.TestCase):
+    def setUp(self):
+        c = self.c = sqlite3.connect(':memory:')
+        self.addCleanup(c.close)
+        c.row_factory = sqlite3.Row
+        worker.setup(c)
+        worker.studio.setup(c)
+        for sql in worker.reindex.SCHEMA:
+            c.execute(sql)
+        worker.projected.setup(c)
+        self.net = online.Online(c)
+        self.addCleanup(self.net.pool.shutdown)
+        with c:
+            worker.put(c, remote_migrated=1, online_enabled=1)
+        mock = patch.object(online, 'DATA')
+        mock.start().__truediv__.return_value.exists.return_value = False
+        self.addCleanup(mock.stop)
+        self.net.fetch.client = Mock()
+        self.net.fetch.gate = Mock()
+        self.net.pool.submit = Mock(side_effect=AssertionError('unexpected submission'))
+
+    def job(self, key, kind='lyrics', status='pending', priority=20, due=0):
+        with self.c:
+            self.c.execute('INSERT INTO xb_remote(id,kind,status,priority,due) VALUES(?,?,?,?,?)',
+                           (key, kind, status, priority, due))
+
+    def test_continuous_urgent_demand_and_provider_filter(self):
+        self.job('urgent', priority=100)
+        self.job('ready', 'cover', 'retry')
+        self.job('later', 'cover', 'retry', due=4102444800)
+        self.assertEqual([self.net.next_job()[0] for _ in range(9)], ['urgent'] * 8 + ['ready'])
+        self.assertEqual(self.net.next_job({'lyrics'})[0], 'ready')
+        self.assertEqual(self.net.next_job({'cover'})[0], 'urgent')
+        self.assertIsNone(self.net.next_job({'lyrics', 'cover'}))
+        self.c.execute("DELETE FROM xb_remote WHERE id='ready'")
+        self.assertIsNone(self.net.next_job({'lyrics'}))
+
+    def test_real_limit_vs_deferred_lookup(self):
+        fetch = self.net.fetch
+        url = 'https://example.invalid/test'
+        fetch.client.open.side_effect = HTTPError(url, 429, 'slow', {'Retry-After': '150'}, None)
+        with self.assertRaises(remote.Temporary) as first:
+            fetch.raw('LRCLIB', url)
+        self.assertNotIsInstance(first.exception, remote.Cooling)
+        self.assertEqual(fetch.blocked(), {'lyrics'})
+        with self.assertRaises(remote.Cooling) as later:
+            fetch.raw('LRCLIB', url)
+        fetch.client.open.assert_called_once()
+        self.job('waiting')
+        self.net.future = Future()
+        self.net.future.set_exception(later.exception)
+        self.net.job = 'waiting', 'lyrics', 0, None
+        self.net.next = time.monotonic() + 1
+        self.net.tick()
+        row = self.c.execute('SELECT status,due,attempts FROM xb_remote').fetchone()
+        self.assertEqual((row[0], row[2]), ('retry', 0))
+        self.assertGreater(row[1], time.time() + 140)
+        with patch.object(remote.time, 'time', return_value=100):
+            self.assertEqual(remote.retry_seconds(formatdate(390, usegmt=True)), 290)
+            self.assertEqual(remote.retry_seconds('unknown'), 180)
+
+    def test_cover_alternate_route(self):
+        fetch = self.net.fetch
+        fetch.cooldown['网易云封面'] = time.monotonic() + 30
+        fetch.netease = Mock(side_effect=AssertionError('route blocked'))
+        fetch.brainz = Mock(return_value={'grade': 'exact'})
+        self.assertEqual(fetch.cover({'title': '歌名', 'artist': '艺人'}), {'grade': 'exact'})
+        fetch.cooldown['CAA'] = time.monotonic() + 90
+        self.assertEqual(fetch.blocked(), {'cover'})
+        with self.assertRaises(remote.Cooling):
+            fetch.cover({'title': '歌名', 'artist': '艺人'})
+        fetch.brainz.assert_called_once()
+
+    def test_local_recheck_requeues_without_forgetting_locks(self):
+        self.job('k', priority=100)
+        c = self.c
+        m = dict(kind='audio', title='样本', artist='艺人', duration=182, form='单曲',
+                 lyric_revision='vv', metadata_source='local', locks=['cover'])
+        with c:
+            c.execute("INSERT INTO xb_todo VALUES('k',1)")
+            c.execute("INSERT INTO files(id,stage,checked) VALUES('k',1,12)")
+            c.execute("INSERT INTO tracks(id,tab,meta,lyric_status) VALUES('k','audio',?,'none')",
+                      (json.dumps(m),))
+            c.execute("INSERT INTO lyrics(id,doc) VALUES('k','{}')")
+        self.net.tick()
+        state = 'SELECT status,priority,attempts FROM xb_remote WHERE kind=?'
+        self.assertEqual(tuple(c.execute(state, ('lyrics',)).fetchone()), ('retry', 100, 0))
+        with c:
+            c.execute("DELETE FROM xb_todo")
+            online.enqueue(c, 'k')
+        self.assertEqual(tuple(c.execute(state, ('lyrics',)).fetchone()), ('pending', 100, 0))
+        self.assertEqual(c.execute(state, ('cover',)).fetchone()[0], 'skip')
+        f = Future()
+        self.net.pool.submit = Mock(return_value=f)
+        self.net.next = 0
+        self.net.tick()
+        self.net.tick()
+        self.net.pool.submit.assert_called_once()
+        f.set_result(None)
+        self.assertTrue(self.net.wakeup.is_set())
+        self.net.tick()
+        self.assertEqual(c.execute(state, ('lyrics',)).fetchone()[0], 'missing')
+
+    def test_malformed_json_not_sticky(self):
+        fetch = self.net.fetch
+        url = 'https://example.invalid/lookup'
+        fetch.cache['test', url] = b'bad'
+        fetch.bytes = 3
+        with self.assertRaises(remote.Temporary):
+            fetch.obj('test', url)
+        self.assertEqual((len(fetch.cache), fetch.bytes), (0, 0))
+
+    def test_local_snapshot_replaced_during_request(self):
+        self.job('k')
+        c = self.c
+        m = dict(kind='audio', title='样本', artist='艺人', duration=182, form='单曲',
+                 lyric_revision='new', metadata_source='local')
+        with c:
+            c.execute("INSERT INTO files(id,stage,checked) VALUES('k',1,12)")
+            c.execute("INSERT INTO tracks(id,tab,meta,lyric_status) VALUES('k','audio',?,'none')",
+                      (json.dumps(m),))
+            c.execute("INSERT INTO lyrics(id,doc) VALUES('k','{}')")
+            online.save(c, 'k', 'lyrics', '{"lyric_revision":"old"}', None, {}, True)
+        row = c.execute('SELECT status,reason,attempts FROM xb_remote').fetchone()
+        self.assertEqual(tuple(row), ('retry', 'local_check', 0))
+        with c:
+            c.execute("INSERT INTO studio_decision VALUES('k',1,'manual','','{}')")
+            online.save(c, 'k', 'lyrics', '{"lyric_revision":"old"}', None, {}, True)
+        self.assertEqual(c.execute('SELECT status FROM xb_remote').fetchone()[0], 'skip')
+        self.assertEqual(c.execute('SELECT doc FROM lyrics').fetchone()[0], '{}')

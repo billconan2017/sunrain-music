@@ -36,9 +36,23 @@ final class Lyrics {
         return (int)ms == ms ? (int)ms : Integer.MIN_VALUE;
     }
     static Lyrics parse(JSONArray versions, int seconds) throws Exception {
+        return parse(versions,seconds,"","");
+    }
+    private static String normalized(String value) {
+        return java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFKC)
+                .toLowerCase(java.util.Locale.ROOT).replaceAll("[\\p{Z}\\p{P}\\s]+","");
+    }
+    private static boolean mismatch(JSONObject version,String field,String expected) {
+        Object name=version.opt(field);
+        return name instanceof String && !((String)name).trim().isEmpty() && !expected.isEmpty() &&
+                !normalized((String)name).equals(normalized(expected));
+    }
+    static Lyrics parse(JSONArray versions,int seconds,String title,String artist) throws Exception {
         Lyrics fallback = plain("");
         for (int n=0; versions!=null && n<versions.length(); n++) {
             JSONObject version = versions.getJSONObject(n);
+            // Old servers may return unrelated versions first. Never infer a title from the first line.
+            if (mismatch(version,"displayTitle",title) || mismatch(version,"displayArtist",artist)) continue;
             JSONArray lines = version.optJSONArray("line");
             if (lines == null || lines.length() > 10000) continue;
             int offset = version.opt("offset")==null ? 0 : millis(version.opt("offset"));

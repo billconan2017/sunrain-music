@@ -22,7 +22,7 @@
     <string name="http_warning">HTTP 会明文传输密码，请仅在可信内网使用。</string>
     <string name="https_hint">远程连接请使用 HTTPS。保持登录时，播放凭据会加密保存在本机。</string>
     <string name="logout_title">退出当前账号？</string>
-    <string name="logout_note">将停止播放并清除本机登录凭据。</string>
+    <string name="logout_note">将停止播放并清除本机登录凭据和歌曲、MV 缓存。</string>
     <string name="cancel">取消</string>
     <string name="logout">退出登录</string>
     <string name="no_browser">请安装浏览器后再打开管理页</string>
@@ -43,9 +43,9 @@
     <string name="later">推迟</string>
     <string name="timing_reset">恢复歌词时间</string>
     <string name="wrong_lyrics">歌词不对</string>
-    <string name="report_prompt">标记《%1$s》的歌词不匹配？普通账号仅对自己隐藏，管理员提交会对全库隐藏。</string>
+    <string name="report_prompt">提交《%1$s》的歌词错配反馈？本次播放会隐藏这首歌的歌词，并提交给管理员核对。</string>
     <string name="report_send">确认标记</string>
-    <string name="reported_personal">已为你的账号隐藏这首歌的歌词</string>
+    <string name="reported_personal">已提交反馈，当前会话已隐藏歌词</string>
     <string name="reported_library">已为整个曲库隐藏这首歌的歌词</string>
     <string name="lyrics_hidden">已标记不匹配，歌词已隐藏</string>
     <string name="resume_song">继续播放 · %1$s</string>
@@ -86,7 +86,7 @@
     <string name="album_artist">专辑艺人 · %1$s</string>
     <string name="song_info">歌曲信息</string>
     <string name="car_allow">允许 Android Auto 浏览曲库</string>
-    <string name="car_prompt">连接后，车内乘客可在 Android Auto 上浏览并播放当前账号的歌曲、收藏和随机推荐。请在停车时设置。退出账号会关闭此功能。</string>
+    <string name="car_prompt">连接后，车内乘客可在 Android Auto 上浏览歌手、歌曲、收藏和随机推荐。只支持音频。请在停车时设置。退出账号会关闭此功能。</string>
     <string name="car_on">已允许，请重新连接 Android Auto</string>
     <string name="allow">允许</string>
     <string name="car_login">请停车后在手机上登录曲库</string>
@@ -121,4 +121,26 @@
         <item quantity="one">%1$d 首</item>
         <item quantity="other">%1$d 首</item>
     </plurals>
+    <string name="artists">歌手</string>
+    <string name="find_artist">查找歌手</string>
+    <string name="find_video">搜索 MV 或歌手</string>
+    <string name="no_artists">没有找到歌手</string>
+    <string name="no_video">没有找到匹配的 MV</string>
+    <string name="match_video">查看这首歌的 MV</string>
+    <string name="video_title">音乐视频</string>
+    <string name="video_error">MV 播放失败，请检查网络和设备支持的视频格式。</string>
+    <string name="video_restricted">车机未解除视频限制，请停车后再试。</string>
+    <string name="park_prompt">行车时请勿观看视频。请确认已安全停车或当前不在车内。播放 MV 将暂停音乐，离开应用将关闭视频。</string>
+    <string name="park_ok">已停车或不在车内</string>
+    <string name="cache_title">播放缓存</string>
+    <string name="cache_audio">歌曲缓存</string>
+    <string name="cache_video">MV 缓存</string>
+    <string name="cache_limit">调整上限</string>
+    <string name="cache_clear">清理缓存</string>
+    <string name="cache_off">关闭缓存</string>
+    <string name="cache_note">只缓存播放过的片段。超出上限会优先清理最久未播放的片段。空间不足时暂停写入。再次播放需要联网验证账号。</string>
+    <string name="renew">重新验证账号</string>
+    <string name="renew_prompt">浏览歌手和 MV 需要重新验证账号，点此输入密码。</string>
+    <string name="server_update">当前服务器不支持此功能，请先更新服务器。</string>
+    <string name="permission_denied">当前账号无权访问此内容。</string>
 </resources>

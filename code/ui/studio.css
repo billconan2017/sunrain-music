@@ -7,6 +7,7 @@
 .studio .st-scan progress{height:6px;flex:1;width:1px;min-width:32px;border:none;accent-color:var(--s-active);border-radius:8px;overflow:hidden;background:var(--s-raised)}
 .studio .st-scan progress::-webkit-progress-bar{background:var(--s-raised)}
 .studio .st-scan progress::-webkit-progress-value{background:var(--s-active);border-radius:8px}
+.studio .st-scan .st-rate{line-height:1.6;font-size:12px;color:var(--s-ink);font-variant-numeric:tabular-nums}
 .studio .st-scan footer{margin:0;padding:0;line-height:1.6}
 .studio{
   --s-panel:#1b1d23;--s-deep:#15171c;--s-raised:#262931;--s-edge:#30333b;--s-mute:#adb1bd;

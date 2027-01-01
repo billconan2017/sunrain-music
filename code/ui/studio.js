@@ -89,7 +89,7 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
     find('progress').max=total||1
     find('progress').value=o.checked||0
     find('checked').textContent=n(o.checked)+' / '+n(total)
-    find('stats').textContent='待处理 '+n(o.pending)+'　歌词 '+n(o.lyrics)+'　封面 '+n(o.covers)+'　待重试 '+n(o.retry)+'　已跳过 '+n(o.skipped)
+    find('stats').textContent='待查询 '+n(Math.max(0,o.pending-o.retry))+'　重试 '+n(o.retry)+'　已补歌词 '+n(o.lyrics)+'　已补封面 '+n(o.covers)+'　跳过 '+n(o.skipped)
     find('warning').hidden=!o.last_error
     find('warning').textContent=o.last_error?'上次异常 · '+o.last_error:''
     find('lyric-count').textContent=n(o.lyric_review)
@@ -113,9 +113,15 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
       const s=await api('/api/status')
       if(released||ticket!==scanSeq)return
       showNetwork(s.online,n)
+      const win=s.window||{}, mins=Number(win.remaining_min||0)
+      let forecast=''
+      if(mins>0)forecast=mins<60?'约剩 '+Math.ceil(mins/5)*5+' 分钟':'约剩 '+Math.ceil(mins/30)/2+' 小时'
+      const pace=win.heartbeat_ok===false&&!s.paused?'进度暂未更新':win.window_s&&s.done<s.files?
+        '近 10 分钟读取 '+n(win.audio_per_min)+' 首/分'+(forecast?' · '+forecast+'，不含联网查询':''):''
       box.hidden=false
       box.innerHTML='<header><strong>'+esc(s.phase)+'</strong><span>本地刮削 · 内存 '+esc(s.ram)+'% / 90%</span></header>'+
         [['目录归类',s.classified],['标签与附件',s.done]].map(([label,num])=>'<div><span>'+label+'</span><progress max="'+Number(s.files||1)+'" value="'+Number(num||0)+'"></progress><b>'+n(num)+' / '+n(s.files)+'</b></div>').join('')+
+        (pace?'<div class="st-rate">'+esc(pace)+'</div>':'')+
         '<footer>封面 '+n(s.covers)+'　同步歌词 '+n(s.synced)+'　静态歌词 '+n(s.static)+'　异常 '+n(s.errors)+'</footer>'
     }catch{
       if(released||ticket!==scanSeq)return

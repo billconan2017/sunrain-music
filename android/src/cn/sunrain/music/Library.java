@@ -18,10 +18,25 @@ import java.util.Locale;
 /** Authenticated requests only target the configured server. Never log request URLs. */
 final class Library {
     static final int PAGE = 60;
-    final String base, user, salt, token;
+    final String base, user;
+    private String salt,token;
     private volatile String webToken;
+    private volatile boolean serverSorted;
     private final Set<String> reports=java.util.Collections.synchronizedSet(new HashSet<>());
     boolean nativeAccess() { return !closed && webToken!=null; }
+    boolean closed() { return closed; }
+    void authorize(String password) throws Exception {
+        Library fresh=login(base,user,password);
+        synchronized (this) {
+            if (closed || !user.equals(fresh.user) || !fresh.nativeAccess()) throw new Error(Issue.SESSION);
+            salt=fresh.salt;
+            token=fresh.token;
+            webToken=fresh.webToken;
+        }
+    }
+    synchronized void expire(String previous) {
+        if (previous!=null && previous.equals(webToken)) webToken=null;
+    }
     boolean reported(String id) { return reports.contains(id); }
     private volatile boolean closed;
     private volatile List<Item> index;
@@ -83,7 +98,7 @@ final class Library {
             result.webToken=(String)jwt;
         return result;
     }
-    JSONObject session() throws Exception {
+    synchronized JSONObject session() throws Exception {
         return new JSONObject().put("base",base).put("username",user)
             .put("subsonicSalt",salt).put("subsonicToken",token);
     }
@@ -107,6 +122,7 @@ final class Library {
                 try (OutputStream out = c.getOutputStream()) { out.write(data); }
             }
             int code = c.getResponseCode();
+            if (code==403 && bearer!=null) throw new Error(Issue.HTTP,403);
             if (code == 401 || code == 403)
                 throw new Error(body != null && bearer==null ? Issue.WRONG_LOGIN : Issue.EXPIRED);
             if (code != 200) throw new Error(Issue.HTTP,code);
@@ -128,7 +144,7 @@ final class Library {
         try { return URLEncoder.encode(value, "UTF-8"); }
         catch (UnsupportedEncodingException ex) { throw new AssertionError(ex); }
     }
-    private String url(String method, String... params) {
+    private synchronized String url(String method, String... params) {
         StringBuilder s = new StringBuilder(base).append("/rest/").append(method)
             .append(".view?c=SunrainAndroid&v=1.16.1&f=json&u=").append(enc(user))
             .append("&s=").append(enc(salt)).append("&t=").append(enc(token));
@@ -167,8 +183,14 @@ final class Library {
     static final class Item {
         final String id, title, artist, album, art, format, albumArtist, composer;
         final int duration;
+        final Section kind;
+        final long size;
+        final int songs;
         volatile boolean favorite;
         Item(JSONObject obj, boolean nativeSong) throws Exception {
+            kind=Section.TRACKS;
+            size=0;
+            songs=0;
             id = obj.getString("id");
             title = obj.optString("title","");
             artist = obj.optString("artist","");
@@ -189,8 +211,23 @@ final class Library {
             duration = obj.optInt("duration",0);
             format = obj.optString("suffix","").toUpperCase(Locale.ROOT);
         }
+        private Item(JSONObject obj,Section section) throws Exception {
+            kind=section;
+            boolean person=section==Section.ARTISTS;
+            id=obj.getString("id");
+            if (id.isEmpty() || (!person && !id.matches("[a-fA-F0-9]{32}"))) throw new Error(Issue.API);
+            title=obj.optString(person?"name":"title","").trim();
+            artist=person?obj.optString("initial",""):obj.optString("artist","");
+            String cover=person?obj.optString("coverArt",""):"";
+            art=cover.isEmpty() || cover.startsWith("mf-")?cover:"mf-"+cover;
+            songs=person?Math.max(0,obj.optInt("count",0)):0;
+            Object bytes=obj.opt("size");
+            size=bytes instanceof Number?Math.max(0L,((Number)bytes).longValue()):0;
+            album=format=albumArtist=composer="";
+            duration=0;
+        }
     }
-    enum Section { TRACKS, FAVORITES, RANDOM }
+    enum Section { TRACKS, ARTISTS, FAVORITES, VIDEOS, RANDOM }
     boolean currentAdmin() throws Exception {
         // Avoid trusting a role cached by an earlier login after an account change.
         JSONObject account = api("getUser","username",user).getJSONObject("user");
@@ -202,9 +239,12 @@ final class Library {
         return result;
     }
     private List<Item> search(String query,int offset,int count) throws Exception {
-        return parse(api("search3","query",query.isEmpty()?"\"\"":query,"artistCount","0","albumCount","0",
-                "songCount",Integer.toString(count),"songOffset",Integer.toString(offset))
-                .getJSONObject("searchResult3").optJSONArray("song"),false);
+        JSONObject reply=api("search3","query",query.isEmpty()?"\"\"":query,"artistCount","0","albumCount","0",
+                "songCount",Integer.toString(count),"songOffset",Integer.toString(offset));
+        // The Xibao server also orders REST pages by title and a stable ID.
+        // This is a display hint only, never an authorization decision.
+        if ("sunrain".equals(reply.optString("type",""))) serverSorted=true;
+        return parse(reply.getJSONObject("searchResult3").optJSONArray("song"),false);
     }
     private static void sort(List<Item> items) {
         Collator names=Collator.getInstance(Locale.SIMPLIFIED_CHINESE);
@@ -216,7 +256,7 @@ final class Library {
         });
     }
     void refreshIndex() { index=null; }
-    void close() { closed=true; webToken=null; index=null; reports.clear(); }
+    synchronized void close() { closed=true; webToken=null; index=null; reports.clear(); }
     private JSONObject studio(String route,JSONObject body) throws Exception {
         String bearer=webToken;
         if (closed || bearer==null) throw new Error(Issue.EXPIRED);
@@ -224,9 +264,33 @@ final class Library {
             byte[] data=read(base+"/studio/api/"+route,body,1024*1024,bearer);
             return new JSONObject(new String(data,StandardCharsets.UTF_8));
         } catch (Error error) {
-            if (error.issue==Issue.EXPIRED) webToken=null;
+            if (error.issue==Issue.EXPIRED) expire(bearer);
             throw error;
         }
+    }
+    private List<Item> directory(Section section, String query, int offset, String song,String initial) throws Exception {
+        String key=section==Section.ARTISTS?"artists":"videos";
+        String route=key+"?title="+enc(query)+"&_start="+offset+"&_end="+(offset+PAGE)
+                +(song.isEmpty()?"":"&song="+enc(song))
+                +(initial.isEmpty()?"":"&initial="+enc(initial));
+        JSONArray rows=studio(route,null).optJSONArray(key);
+        if (rows==null || rows.length()>PAGE) throw new Error(Issue.API);
+        List<Item> list=new ArrayList<>();
+        for(int i=0;i<rows.length();i++) list.add(new Item(rows.getJSONObject(i),section));
+        return list;
+    }
+    List<Item> videosFor(Item song) throws Exception {
+        if (song.kind!=Section.TRACKS || song.id.isEmpty()) throw new Error(Issue.API);
+        return directory(Section.VIDEOS,"",0,song.id,"");
+    }
+    String videoBearer() throws Error {
+        String bearer=webToken;
+        if (closed || bearer==null) throw new Error(Issue.EXPIRED);
+        return bearer;
+    }
+    String videoStream(Item video) throws Error {
+        if (video.kind!=Section.VIDEOS) throw new Error(Issue.API);
+        return base+"/studio/api/videos/"+video.id+"/stream";
     }
     static final class Genre {
         final String id,name;
@@ -256,9 +320,9 @@ final class Library {
         return "library".equals(scope);
     }
     private List<Item> indexed(int offset) throws Exception {
-        // search3 with an empty query is in database insertion order. Merge by ID and
-        // sort globally before taking a page. Never return a truncated or repeated scan.
+        // Older servers may return insertion order. Only those require a local index.
         synchronized (scanLock) {
+            if (serverSorted) return search("",offset,PAGE);
             List<Item> cached=index;
             if (cached==null) {
                 ArrayList<Item> songs=new ArrayList<>();
@@ -267,6 +331,11 @@ final class Library {
                 for (;;) {
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
                     List<Item> batch=search("",start,300);
+                    if (serverSorted) {
+                        if (closed) throw new Error(Issue.EXPIRED);
+                        if (offset!=0) return search("",offset,PAGE);
+                        return new ArrayList<>(batch.subList(0,Math.min(batch.size(),PAGE)));
+                    }
                     if (batch.isEmpty()) break;
                     int previous=songs.size();
                     for (Item row:batch) if (ids.add(row.id)) songs.add(row);
@@ -285,7 +354,15 @@ final class Library {
         return browse(section,query,offset,"");
     }
     List<Item> browse(Section section, String query, int offset,String genre) throws Exception {
+        return browse(section,query,offset,genre,"");
+    }
+    List<Item> browse(Section section, String query, int offset,String genre,String artist) throws Exception {
+        return browse(section,query,offset,genre,artist,"");
+    }
+    List<Item> browse(Section section, String query, int offset,String genre,String artist,String initial) throws Exception {
         if (closed) throw new Error(Issue.EXPIRED);
+        if (section==Section.ARTISTS || section==Section.VIDEOS)
+            return directory(section,query,offset,"",section==Section.ARTISTS?initial:"");
         if (section==Section.RANDOM)
             return parse(api("getRandomSongs","size",Integer.toString(PAGE))
                     .getJSONObject("randomSongs").optJSONArray("song"),false);
@@ -299,17 +376,20 @@ final class Library {
         if (bearer!=null) {
             String endpoint=base+"/api/song?_sort=title&_order=ASC&missing=false&_start="+offset+"&_end="+(offset+PAGE)
                     +(query.isEmpty()?"":"&title="+enc(query))
-                    +(genre.isEmpty()?"":"&sunrainGenre="+enc(genre));
+                    +(genre.isEmpty()?"":"&sunrainGenre="+enc(genre))
+                    +(artist.isEmpty()?"":"&sunrainArtist="+enc(artist));
             try {
                 String body=new String(read(endpoint,null,12*1024*1024,bearer),StandardCharsets.UTF_8);
                 return parse(new JSONArray(body),true);
             } catch (Error e) {
                 if (e.issue!=Issue.EXPIRED && e.code!=404 && e.code!=405) throw e;
-                webToken=null;
+                expire(bearer);
                 // Do not splice two incompatible sort orders into a single list.
+                if (!artist.isEmpty()) throw new Error(Issue.EXPIRED);
                 if (offset>0 || !genre.isEmpty()) throw new Error(Issue.REFRESH);
             }
         }
+        if (!artist.isEmpty()) throw new Error(Issue.EXPIRED);
         if (!genre.isEmpty()) throw new Error(Issue.REFRESH);
         return query.isEmpty()?indexed(offset):search(query,offset,PAGE);
     }
@@ -344,6 +424,6 @@ final class Library {
     Lyrics lyrics(Item item) throws Exception {
         if (reported(item.id)) return Lyrics.parse(null,0);
         JSONArray all = api("getLyricsBySongId","id",item.id).getJSONObject("lyricsList").optJSONArray("structuredLyrics");
-        return Lyrics.parse(all,item.duration);
+        return Lyrics.parse(all,item.duration,item.title,item.artist);
     }
 }

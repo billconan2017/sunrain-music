@@ -21,6 +21,7 @@ public final class CarBrowserService extends MediaBrowserService {
     private static final Map<String,Section> sections=new LinkedHashMap<>();
     static {
         sections.put("tracks",Section.TRACKS);
+        sections.put("artists",Section.ARTISTS);
         sections.put("favorites",Section.FAVORITES);
         sections.put("random",Section.RANDOM);
     }
@@ -47,6 +48,7 @@ public final class CarBrowserService extends MediaBrowserService {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Map<String,Integer> loads=new HashMap<>();
     private final Map<String,Selection> choices=new HashMap<>();
+    private final Map<String,String> artists=new HashMap<>();
     private PlaybackService player;
     private boolean bound;
     private int sequence;
@@ -84,6 +86,7 @@ public final class CarBrowserService extends MediaBrowserService {
         sequence++;
         loads.clear();
         choices.clear();
+        artists.clear();
         notifyChildrenChanged(ROOT);
         for (String key:sections.keySet()) notifyChildrenChanged(key);
     }
@@ -99,13 +102,15 @@ public final class CarBrowserService extends MediaBrowserService {
             if (api==null) roots.add(entry("signin",s(R.string.car_login),null,MediaItem.FLAG_BROWSABLE));
             else {
                 roots.add(entry("tracks",s(R.string.songs),null,MediaItem.FLAG_BROWSABLE));
+                if (api.nativeAccess()) roots.add(entry("artists",s(R.string.artists),null,MediaItem.FLAG_BROWSABLE));
                 roots.add(entry("favorites",s(R.string.favorites),null,MediaItem.FLAG_BROWSABLE));
                 roots.add(entry("random",s(R.string.shuffle),null,MediaItem.FLAG_BROWSABLE));
             }
             result.sendResult(roots);
             return;
         }
-        Section section=sections.get(parent);
+        String artist=artists.get(parent);
+        Section section=artist==null?sections.get(parent):Section.TRACKS;
         if (api==null || section==null) { result.sendResult(Collections.emptyList()); return; }
         int request=++sequence;
         loads.put(parent,request);
@@ -113,17 +118,28 @@ public final class CarBrowserService extends MediaBrowserService {
         tasks.execute(() -> {
             List<Item> items=new ArrayList<>();
             try {
-                List<Item> found=api.browse(section,"",0);
+                List<Item> found=api.browse(section,"",0,"",artist==null?"":artist);
                 items.addAll(found.subList(0,Math.min(found.size(),PAGE)));
             } catch (Exception ignored) {}
             main.post(() -> {
                 List<MediaItem> output=new ArrayList<>();
                 if (player!=null && player.library==api && enabled(this) && Objects.equals(loads.get(parent),request)) {
+                    if (section==Section.ARTISTS) {
+                        choices.values().removeIf(choice -> artists.containsKey(choice.parent));
+                        loads.keySet().removeAll(artists.keySet());
+                        artists.clear();
+                    }
                     choices.values().removeIf(choice -> choice.parent.equals(parent));
                     for (int i=0;i<items.size();i++) {
                         Item song=items.get(i);
                         // Opaque handles expire on refresh. Never send stream URLs or account IDs to a controller.
                         String handle=UUID.randomUUID().toString();
+                        if (song.kind==Section.ARTISTS) {
+                            artists.put(handle,song.id);
+                            output.add(entry(handle,song.title,Words.count(R.plurals.track_count,song.songs),MediaItem.FLAG_BROWSABLE));
+                            continue;
+                        }
+                        if (song.kind!=Section.TRACKS) continue;
                         choices.put(handle,new Selection(parent,items,i));
                         output.add(entry(handle,Words.title(song),Words.artist(song),MediaItem.FLAG_PLAYABLE));
                     }
@@ -156,6 +172,7 @@ public final class CarBrowserService extends MediaBrowserService {
         if (bound) unbindService(connection);
         player=null;
         choices.clear();
+        artists.clear();
         tasks.shutdownNow();
         super.onDestroy();
     }
