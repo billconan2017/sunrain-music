@@ -153,7 +153,7 @@ class NativeFastTests(unittest.IsolatedAsyncioTestCase):
         return json.loads((await self.handler['/auth/login'](req)).body)
 
     async def call(self,route,session,**params):
-        rest=route in ('getRandomSongs','search3')
+        rest=route in ('getRandomSongs','search3','getCoverArt')
         if rest:
             params.update(u=session['username'],t=session['subsonicToken'],s=session['subsonicSalt'])
         req=SimpleNamespace(remote='::1',query=MultiDict(params),method='GET',
@@ -162,7 +162,48 @@ class NativeFastTests(unittest.IsolatedAsyncioTestCase):
         path='/rest/{method}.view' if rest else '/api/song' if route=='song' else '/studio/api/'+route
         res=await self.handler[path](req)
         self.assertEqual(res.headers['Cache-Control'],'private, no-store')
+        if route=='getCoverArt':
+            self.assertEqual(res.content_type,'image/jpeg')
+            return res.body
         return json.loads(res.body)
+
+    async def test_video_cover_uses_public_video_id_and_rechecks_visibility(self):
+        video=f'{7:024x}'
+        audio=native._VIDEO_PREFIX+'a'*16
+        with self.db:
+            self.case.add(int(audio,16),'Sample')
+            self.db.execute('CREATE TABLE artwork(k TEXT PRIMARY KEY,bytes BLOB)')
+            self.db.executemany('INSERT INTO artwork VALUES(?,?)',[('mv',b'frame'),('song',b'album')])
+            self.db.execute("UPDATE tracks SET cover_key='song' WHERE id=?",(audio,))
+        self.make_app()
+        session=await self.login('listener')
+        initial=(await self.call('videos',session))['videos'][0]
+        self.assertFalse(initial['hasCoverArt'])
+        self.assertEqual(initial['coverArt'],'')
+        with self.writer:
+            self.writer.execute("UPDATE tracks SET cover_key='mv' WHERE id=?",(video,))
+        item=(await self.call('videos',session))['videos'][0]
+        key='mf-'+native._VIDEO_PREFIX+video
+        self.assertTrue(item['hasCoverArt'])
+        self.assertEqual(item['coverArt'],key)
+        self.assertEqual(item['sunrainCoverArt'],key)
+        self.assertEqual(await self.call('getCoverArt',session,id=key),b'frame')
+        self.assertEqual(await self.call('getCoverArt',session,id='mf-'+audio),b'album')
+        for wrong in ('mf-'+video,'mf-'+native._VIDEO_PREFIX+audio,key+'0',key[3:]):
+            with self.assertRaises(web.HTTPNotFound):
+                await self.call('getCoverArt',session,id=wrong)
+        with self.writer:
+            self.writer.execute("UPDATE files SET stage=0 WHERE id=?",(video,))
+        with self.assertRaises(web.HTTPNotFound):
+            await self.call('getCoverArt',session,id=key)
+        with self.writer:
+            self.writer.execute("UPDATE files SET stage=1 WHERE id=?",(video,))
+            self.writer.execute("UPDATE tracks SET meta=json_set(meta,'$.review',json('true')) WHERE id=?",(video,))
+        with self.assertRaises(web.HTTPNotFound):
+            await self.call('getCoverArt',session,id=key)
+        self.role.clear()
+        with self.assertRaises(web.HTTPUnauthorized):
+            await self.call('getCoverArt',session,id=key)
 
     async def test_song_and_search3_use_the_same_order_and_private_favorites(self):
         with self.db:

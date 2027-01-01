@@ -260,7 +260,10 @@ final class Library {
             if (id.isEmpty() || (!person && !id.matches("[a-fA-F0-9]{32}"))) throw new Error(Issue.API);
             title=obj.optString(person?"name":"title","").trim();
             artist=person?obj.optString("initial",""):obj.optString("artist","");
-            String cover=person?obj.optString("coverArt",""):"";
+            String cover=obj.optString("coverArt","");
+            // A video cover uses its own 32-digit stream ID. Keep older servers
+            // on the placeholder and never share a song's thumbnail cache key.
+            if (!person && !cover.equals(id) && !cover.equals("mf-"+id)) cover="";
             art=cover.isEmpty() || cover.startsWith("mf-")?cover:"mf-"+cover;
             songs=person?Math.max(0,obj.optInt("count",0)):0;
             Object bytes=obj.opt("size");

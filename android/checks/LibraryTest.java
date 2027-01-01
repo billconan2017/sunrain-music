@@ -112,6 +112,25 @@ public final class LibraryTest {
         Library.Item clip=api.videosFor(audio).get(0);
         check(clip.kind==VIDEOS && clip.size==4294967296L && query.endsWith("&song=%E7%94%B2"));
         check(api.videoStream(clip).equals(SERVER+"/studio/api/videos/"+MV+"/stream"));
+        check(clip.art.isEmpty() && api.cover(clip,144)==null);
+        String posterId="56696430"+MV.substring(8);
+        String poster="{\"videos\":[{\"id\":\""+posterId+"\",\"coverArt\":";
+        payload=poster+"\"mf-"+posterId+"\"}]}";
+        Library.Item withArt=api.browse(VIDEOS,"",0).get(0);
+        check(withArt.art.equals("mf-"+posterId));
+        // Stop before android.graphics decoding. The in-memory connection
+        // verifies the host, credentials and redirect policy of this request.
+        code=404;
+        try { api.cover(withArt,144); throw new AssertionError(); }
+        catch (Library.Error ex) { check(ex.issue==Library.Issue.HTTP); }
+        finally { code=200; }
+        check(path.equals("/rest/getCoverArt.view") && query.endsWith("&id=mf-"+posterId+"&size=144&square=true"));
+        payload=poster+"\""+posterId+"\"}]}";
+        check(api.videosFor(audio).get(0).art.equals(withArt.art));
+        for (String invalid:new String[]{"null","\"\"","\"mf-"+MV+"\"","\"mf-"+posterId.substring(8)+"\"","\"https://fixture.invalid/art\""}) {
+            payload=poster+invalid+"}]}";
+            check(api.browse(VIDEOS,"",0).get(0).art.isEmpty());
+        }
         api.browse(VIDEOS,"+&",0);
         check(query.equals("title=%2B%26&_start=0&_end=60"));
         payload="{\"videos\":[{\"id\":\"../../private\"}]}";

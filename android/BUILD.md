@@ -1,6 +1,11 @@
-# 曦宝 Music Android 0.6.2
+# 曦宝 Music Android 0.6.3
 
-包名 `cn.sunrain.music`，内部版本号 12，支持 Android 8.0 及以上手机、电视盒子和能安装普通 APK 的安卓车机。应用使用原生 Java 界面。日出声波图标位于 `res/drawable/logo.xml`，配色、登录页插画和缺省封面位于 `src/cn/sunrain/music/Skin.java`。
+包名 `cn.sunrain.music`，内部版本号 13，支持 Android 8.0 及以上手机、电视盒子和能安装普通 APK 的安卓车机。应用使用原生 Java 界面。日出声波图标位于 `res/drawable/logo.xml`，配色、登录页插画和缺省封面位于 `src/cn/sunrain/music/Skin.java`。
+
+## 0.6.3 MV 封面
+
+- MV 列表通过现有的图片缓存和加载队列显示视频封面。客户端只接受与当前视频 ID 相符的封面标识。旧版服务端没有返回封面或标识不匹配时，继续显示占位图。
+- 测试时请同时检查有图和缺图的视频、快速翻页、切换筛选条件，以及升级前的服务器是否仍可播放。审核中的视频不能通过公开曲库接口取图。
 
 ## 0.6.2 电视遥控循环
 
@@ -98,8 +103,8 @@ The app starts in Simplified Chinese. Choose **English** on the sign-in screen o
 
 | 文件 | 用途 |
 | --- | --- |
-| `build/Xibao-Music-0.6.2.apk` | 公开版，未内置服务器地址 |
-| `build/Xibao-Music-0.6.2-local.apk` | 自用版，内置编译时指定的地址，请勿公开 |
+| `build/Xibao-Music-0.6.3.apk` | 公开版，未内置服务器地址 |
+| `build/Xibao-Music-0.6.3-local.apk` | 自用版，内置编译时指定的地址，请勿公开 |
 
 签名目录中包含密码文件与私钥，应安全备份并限制访问。源码归档时排除整个 `build/` 目录，其中可能含有自用版地址、中间代码和历史 APK。发布前核对包名、签名和 SHA-256。
 

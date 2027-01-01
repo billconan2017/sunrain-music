@@ -468,6 +468,9 @@ export function createDeck(root,{api,toast,favorite,isFavorite,artist,detail,onC
   }
   function renderSong(t){
     root.classList.toggle('dk-video',kind==='video')
+    // Keep a previous MV's frame out of the next selection during buffering.
+    if(kind==='video'&&t.cover)movie.poster=mediaPath('cover',t.id)
+    else movie.removeAttribute('poster')
     for(const n of all('.dk-title'))n.textContent=t.title||'未命名'
     for(const n of all('.dk-artist'))n.textContent=t.artist||'未知歌手'
     const art=$('.dk-art')
@@ -491,6 +494,7 @@ export function createDeck(root,{api,toast,favorite,isFavorite,artist,detail,onC
     document.body.classList.toggle('has-deck',!!t)
     bar.hidden=!t||open()
     if(!t){
+      movie.removeAttribute('poster')
       if(lastTrack){
         plans[kind]=null
         lastTrack=null

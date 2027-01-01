@@ -113,8 +113,10 @@ def _item(row,studio=False):
             or meta.get('id')!=row['id'] or not _ID.fullmatch(row['id'])):
         return None
     if row['tab']=='video':
-        return dict(id=_VIDEO_PREFIX+row['id'],title=meta['title'],artist=meta['artist'],
-                    size=row['size'])
+        video_id=_VIDEO_PREFIX+row['id']
+        cover='mf-'+video_id if row['cover_key'] else ''
+        return dict(id=video_id,title=meta['title'],artist=meta['artist'],size=row['size'],
+                    hasCoverArt=bool(cover),sunrainCoverArt=cover,coverArt=cover)
     cover='mf-'+row['id'] if row['cover_key'] else ''
     genre=meta.get('genre','')
     if studio:
@@ -718,10 +720,18 @@ def attach(app,db,verify,send_stream,roles=None,writer=None):
             return res
         key=value(req,'id')
         if method=='getCoverArt':
-            if not key.startswith('mf-') or not one(key[3:])['hasCoverArt']:
+            if not key.startswith('mf-'):
+                raise web.HTTPNotFound()
+            ident,tab=key[3:],'audio'
+            # A 24-digit audio ID may itself begin with the video prefix.
+            if len(ident)==len(_VIDEO_PREFIX)+24 and ident.startswith(_VIDEO_PREFIX):
+                ident,tab=ident[len(_VIDEO_PREFIX):],'video'
+            if not one(ident,tab)['hasCoverArt']:
                 raise web.HTTPNotFound()
             image=db.execute("""SELECT a.bytes FROM artwork a JOIN tracks t ON a.k=t.cover_key
-                               WHERE t.tab='audio' AND t.id=?""",(key[3:],)).fetchone()
+                               JOIN files f ON f.id=t.id AND f.stage=1 AND f.kind=t.tab
+                               WHERE t.tab=? AND t.id=? AND json_type(t.meta,'$.review')='false'""",
+                             (tab,ident)).fetchone()
             if not image or not image[0]:
                 raise web.HTTPNotFound()
             return web.Response(body=image[0],content_type='image/jpeg',headers=_HEADERS)

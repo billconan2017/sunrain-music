@@ -1,6 +1,8 @@
 # 曦宝 Music
 
-[下载 Android 0.6.2 安装包](android/releases/Xibao-Music-0.6.2.apk?raw=true) · [版本说明与构建方法](android/BUILD.md)
+[下载 Android 0.6.3 安装包](android/releases/Xibao-Music-0.6.3.apk?raw=true) · [版本说明与构建方法](android/BUILD.md)
+
+[0.6.3 更新说明](android/releases/0.6.3.md) · 手机、电视盒子和车机的 MV 列表现可显示封面。请配合新版服务端使用。
 
 手机、电视盒子和可安装 APK 的安卓车机共用此安装包。电视模式下按方向键选歌，按确定播放。返回顶层后再按返回、切到桌面或移除电视任务都会停播。普通盒子可在「⋯」中打开电视模式。中文桌面名为「曦宝 Music」，英文名为 Xibao Music。为兼容旧版覆盖更新，保留原 Android 应用 ID。同一签名的用户可直接安装新版，不必卸载或清空缓存。
 
