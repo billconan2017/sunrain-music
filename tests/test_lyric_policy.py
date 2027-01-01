@@ -2,8 +2,12 @@
 import json
 import unittest
 from unittest.mock import patch
-import test_online_queue as queue
-import test_domestic_lyrics as domestic
+if __package__:
+    from . import test_online_queue as queue
+    from . import test_domestic_lyrics as domestic
+else:
+    import test_online_queue as queue
+    import test_domestic_lyrics as domestic
 import remote_assets as remote
 online=queue.online
 
