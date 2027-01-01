@@ -43,6 +43,14 @@ public final class LibraryTest {
                 JSONObject login=new JSONObject(request.toString(StandardCharsets.UTF_8));
                 check(getRequestMethod().equals("POST"));
                 check(NAME.equals(login.getString("username")) && PASS.equals(login.getString("password")));
+                check(getRequestProperty("Origin")==null);
+            } else if (path.endsWith("/api/register")) {
+                check(query==null && getRequestMethod().equals("POST"));
+                check(getRequestProperty("X-ND-Authorization")==null);
+                check("application/json".equals(getRequestProperty("Content-Type")));
+                check((SERVER+(url.getPort()==-1?"":":"+url.getPort())).equals(getRequestProperty("Origin")));
+                check(request.toString(StandardCharsets.UTF_8).equals(new JSONObject()
+                    .put("username","新听众").put("password",PASS.substring(0,6)).toString()));
             } else if (path.equals("/api/song")) {
                 check("Bearer unneeded".equals(getRequestProperty("X-ND-Authorization")));
                 check(query.contains("missing=false") && query.contains("_sort=title&_order=ASC"));
@@ -277,6 +285,28 @@ public final class LibraryTest {
             catch (Library.Error expected) { check(expected.issue==Library.Issue.ADDRESS); }
         }
         check(Library.address("  "+SERVER+"/app/ ").equals(SERVER));
+        String six=PASS.substring(0,6);
+        for (String invalid:new String[]{six.substring(0,5),six+" "," "+six,six+"\u200B",PASS.repeat(4)}) {
+            try { Library.register(SERVER,"新听众",invalid); throw new AssertionError(); }
+            catch (Library.Error bad) { check(bad.issue==Library.Issue.REQUEST_PASSWORD); }
+        }
+        try { Library.register(SERVER,"bad name",six); throw new AssertionError(); }
+        catch (Library.Error bad) { check(bad.issue==Library.Issue.REQUEST_NAME); }
+        payload="{\"message\":\"accepted\"}";
+        Library.register(SERVER+"/app/","新听众",six);
+        check(path.equals("/api/register"));
+        Library.register(SERVER+":8843/play/","新听众",six);
+        check(path.equals("/play/api/register"));
+        for (int status:new int[]{302,403,409,429}) {
+            code=status;
+            try { Library.register(SERVER,"新听众",six); throw new AssertionError(); }
+            catch (Library.Error bad) { check(bad.issue==(status==409?Library.Issue.REQUEST_TAKEN:
+                status==429?Library.Issue.REQUEST_LIMIT:Library.Issue.REQUEST_FAILED)); }
+        }
+        code=200;
+        payload="{}";
+        try { Library.register(SERVER,"新听众",six); throw new AssertionError(); }
+        catch (Library.Error bad) { check(bad.issue==Library.Issue.REQUEST_FAILED); }
         payload=new JSONObject().put("username",NAME).put("subsonicSalt","abc")
                 .put("subsonicToken","def").put("token","unneeded").toString();
         Library api=Library.login(SERVER,NAME,PASS);

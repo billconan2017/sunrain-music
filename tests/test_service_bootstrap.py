@@ -16,11 +16,15 @@ class Provisioning(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)
             owner = tmp/'owner.json'
-            pw = secrets.token_urlsafe(20)
+            pw = 'T'+secrets.token_hex(3)[:5]
             name = 'tester'
             fields = {'DATA':tmp, 'ACCOUNT':owner, 'ROOTS':tmp/'source-roots.json'}
             with patch.multiple(bootstrap, **fields), patch('sys.stdin.isatty',return_value=True), \
                  patch('builtins.input',return_value=name), patch('getpass.getpass',return_value=pw):
+                with patch('getpass.getpass',return_value=pw[:5]):
+                    with self.assertRaises(SystemExit):
+                        bootstrap.initialize({})
+                self.assertFalse(owner.exists())
                 bootstrap.initialize({})
                 with self.assertRaises(SystemExit):
                     bootstrap.initialize({})

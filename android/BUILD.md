@@ -1,6 +1,12 @@
-# 曦宝 Music Android 0.6.4
+# 曦宝 Music Android 0.6.5
 
-包名 `cn.sunrain.music`，内部版本号 14，支持 Android 8.0 及以上手机、电视盒子和能安装普通 APK 的安卓车机。应用使用原生 Java 界面。日出声波图标位于 `res/drawable/logo.xml`，配色、登录页插画和缺省封面位于 `src/cn/sunrain/music/Skin.java`。
+包名 `cn.sunrain.music`，内部版本号 15，支持 Android 8.0 及以上手机、电视盒子和能安装普通 APK 的安卓车机。应用使用原生 Java 界面。日出声波图标位于 `res/drawable/logo.xml`，配色、登录页插画和缺省封面位于 `src/cn/sunrain/music/Skin.java`。
+
+## 0.6.5 听众注册
+
+- 在登录页选择「申请听众账号」，填写音乐服务器地址、用户名和密码，确认密码后提交。密码支持 6 至 128 个可打印字符，首尾不留空格。请优先使用 HTTPS。
+- 申请提交后自动返回登录页并清空密码。管理员在网页端「账号管理 → 申请」通过后，用申请时的密码登录。需要配套的新服务端，已有账号可以直接登录。
+- 电视遥控器使用上下键依次选择输入框和操作按钮。申请页按返回键可回到登录页。
 
 ## 0.6.4 MV 点播
 
@@ -107,8 +113,8 @@ The app starts in Simplified Chinese. Choose **English** on the sign-in screen o
 
 | 文件 | 用途 |
 | --- | --- |
-| `build/Xibao-Music-0.6.4.apk` | 公开版，未内置服务器地址 |
-| `build/Xibao-Music-0.6.4-local.apk` | 自用版，内置编译时指定的地址，请勿公开 |
+| `build/Xibao-Music-0.6.5.apk` | 公开版，未内置服务器地址 |
+| `build/Xibao-Music-0.6.5-local.apk` | 自用版，内置编译时指定的地址，请勿公开 |
 
 签名目录中包含密码文件与私钥，应安全备份并限制访问。源码归档时排除整个 `build/` 目录，其中可能含有自用版地址、中间代码和历史 APK。发布前核对包名、签名和 SHA-256。
 

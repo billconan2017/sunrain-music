@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import time
 from aiohttp import web
-from accounts import USERNAME, Registrations, RegistrationError
+from accounts import USERNAME, Registrations, RegistrationError, valid_new_password
 
 
 def error(status, message):
@@ -82,9 +82,8 @@ class ListenerStore:
         if (not isinstance(current, str) or not 1 <= len(current) <= 160
                 or any(0xd800 <= ord(ch) <= 0xdfff for ch in current)):
             return error(400, '请填写当前密码。')
-        if (not isinstance(new, str) or not 12 <= len(new) <= 128
-                or new != new.strip() or not new.isprintable()):
-            return error(400, '新密码须为 12 至 128 个可打印字符，首尾不留空格。')
+        if not valid_new_password(new):
+            return error(400, '新密码须为 6 至 128 个可打印字符，首尾不留空格。')
         if new == current:
             return error(400, '新密码不能与当前密码相同。')
         attempts = self.password_attempts.setdefault(user, deque())
@@ -125,10 +124,12 @@ class ListenerStore:
         return web.json_response(dict(users=users,pending=pending))
 
     async def register(self, req):
+        def exists(name):
+            return self.db.execute('SELECT 1 FROM listeners WHERE user=?',(name,)).fetchone()
         try:
-            return web.json_response(await self.registrations.submit(req))
+            return web.json_response(await self.registrations.submit(req,derive,exists))
         except RegistrationError as exc:
-            return error(exc.status,exc.message)
+            return error(exc.status,str(exc))
 
     async def account(self, req):
         require_admin(req)
@@ -137,19 +138,26 @@ class ListenerStore:
         if not isinstance(name,str) or not USERNAME.fullmatch(name):
             return error(400, '用户名应为 3 至 32 位汉字、字母或数字，首位以外可用 _.-')
         key = body.get('request')
+        salt = value = None
         async with self.registrations.decisions:
             if key is not None:
                 if type(key) is not int or key<=0 or key>10**18 or action not in ('reject','add'):
                     raise web.HTTPBadRequest()
                 try:
-                    if name != await asyncio.to_thread(self.registrations._lookup,key):
+                    requested,salt,value = await asyncio.to_thread(self.registrations._pending,key)
+                    if name != requested:
                         raise web.HTTPConflict()
                 except RegistrationError as exc:
-                    return error(exc.status,exc.message)
-            if action in ('add','reset'):
+                    return error(exc.status,str(exc))
+            if action=='add' and (salt is not None or value is not None):
+                if not (salt and value):
+                    raise web.HTTPConflict()
+                if 'password' in body:
+                    return error(400,'申请人已设置密码，请直接审核。')
+            elif action in ('add','reset'):
                 password = body.get('password')
-                if not isinstance(password,str) or not 12<=len(password)<=128 or not password.strip():
-                    return error(400,'请设置 12 至 128 位的独立密码')
+                if not valid_new_password(password):
+                    return error(400,'密码须为 6 至 128 个可打印字符，首尾不留空格。')
                 salt = secrets.token_hex(16)
                 value = await asyncio.to_thread(derive,password,salt)
             db = self.db
@@ -159,8 +167,8 @@ class ListenerStore:
                         db.execute('INSERT INTO listeners(user,salt,digest) VALUES (?,?,?)',(name,salt,value))
                     elif action in ('disable','enable','reset'):
                         row=db.execute('SELECT user FROM listeners WHERE user=? AND admin=0',(name,)).fetchone()
-                        if not row or row[0]=='lab':
-                            return error(403,'保留预设测试账号')
+                        if not row:
+                            return error(403,'请选择普通用户账号。')
                         if action=='reset':
                             db.execute('UPDATE listeners SET salt=?,digest=?,revision=revision+1 WHERE user=?',
                                        (salt,value,name))

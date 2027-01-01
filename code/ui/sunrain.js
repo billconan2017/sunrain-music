@@ -3,7 +3,7 @@ import {icon as I} from './icons.js'
 import {sceneArt} from './scenes.js?v=113'
 import {createDeck} from './deck.js?v=115'
 import {mount} from './studio.js?v=117'
-import {accounts} from './accounts-ui.js?v=118'
+import {accounts,validPassword} from './accounts-ui.js?v=119'
 
 const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)]
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -243,11 +243,18 @@ async function api(path,body){
 function switchLogin(newMode){
  mode=newMode
  const signup=mode==='join'
- $('#pw').hidden=signup;$('#password').required=!signup
+ const password=$('#password'),repeat=$('#confirmPassword')
+ password.value=repeat.value=''
+ password.autocomplete='current-password'
+ if(signup)password.autocomplete='new-password'
+ password.placeholder=signup?'设置 6 至 128 位密码':'输入密码'
+ password.maxLength=signup?256:320
+ $('#confirmPw').hidden=repeat.disabled=!signup
+ repeat.required=signup
  $('#signin h1').textContent=signup?'申请听众账号':'登录音乐库'
  $('#loginButton').textContent=signup?'提交申请':'登录'
  $('#apply').textContent=signup?'返回登录':'申请听众账号'
- $('#message').textContent=signup?'提交用户名后，请联系管理员领取初始密码。':''
+ $('#message').textContent=signup?'管理员通过申请后，用这里设置的密码登录。':''
 }
 function reset(msg=''){
  clearCatalog();screen.inert=false
@@ -267,8 +274,17 @@ $('#signin').onsubmit=async e=>{
  try{
   const username=$('#username').value.trim()
   if(mode==='join'){
-   const d=await api('/api/register',{username})
-   switchLogin('login');$('#message').textContent=d.message;return
+   const password=$('#password').value
+   if(!validPassword(password)){
+    $('#message').textContent='密码须为 6 至 128 个可打印字符，首尾不留空格。'
+    $('#password').focus();return
+   }
+   if(password!==$('#confirmPassword').value){
+    $('#message').textContent='两次输入的密码不一致。'
+    $('#confirmPassword').focus();return
+   }
+   const d=await api('/api/register',{username,password})
+   switchLogin('login');$('#message').textContent=d.message||'申请已提交。管理员通过后，请用自己设置的密码登录。';return
   }
   const who=await api('/api/login',{username,password:$('#password').value})
   $('#password').value='';bus?.postMessage('login')

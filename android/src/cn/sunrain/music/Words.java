@@ -45,6 +45,11 @@ final class Words {
             case SESSION: return s(R.string.missing_session);
             case EMPTY_LOGIN: return s(R.string.missing_login);
             case WRONG_LOGIN: return s(R.string.wrong_login);
+            case REQUEST_NAME: return s(R.string.request_name);
+            case REQUEST_PASSWORD: return s(R.string.request_password);
+            case REQUEST_TAKEN: return s(R.string.request_taken);
+            case REQUEST_LIMIT: return s(R.string.request_limit);
+            case REQUEST_FAILED: return s(R.string.request_failed);
             case EXPIRED: return s(R.string.expired);
             case HTTP: return error.code==403?s(R.string.permission_denied):s(R.string.http_failure,error.code);
             case SIZE: return s(R.string.too_large);

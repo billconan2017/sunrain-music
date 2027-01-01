@@ -103,6 +103,10 @@ function identity(name, hint, disabled=false){
   who.append(el('strong','',name),el('small','',hint))
   return [avatar,who]
 }
+export function validPassword(value){
+  const length=Array.from(value).length
+  return length>=6 && length<=128 && value===value.trim() && !/[\p{C}\p{Z}]/u.test(value.replaceAll(' ',''))
+}
 function message(error){
   const status=error?.status || error?.code
   return ({400:'请检查用户名和密码格式。',401:'会话已失效，请重新登录。',
@@ -170,12 +174,12 @@ export function accounts({api,toast,user,direct=false,onPasswordChanged}){
       const name=record.username || record.user
       if(tab==='pending'){
         const date=new Date(record.createdAt).toLocaleString('zh-CN',{hour12:false})
-        row.append(...identity(name,'申请于 '+date))
+        row.append(...identity(name,date+(record.hasPassword?' · 已自设密码':' · 需设置初始密码')))
         actions.append(button('驳回','u-danger',()=>edit('reject',name,record.id)),
-          button('通过申请','u-outline',()=>edit('approve',name,record.id)))
+          button('通过申请','u-outline',()=>record.hasPassword?approve(record):edit('approve',name,record.id)))
       }else{
         const self=record.admin && name===user
-        const fixed=record.admin || name==='lab'
+        const fixed=record.admin
         const role=record.admin?'管理员':'听众'
         row.append(...identity(name,[role,record.enabled?'已启用':'已停用',self?'当前账号':fixed?'受保护':''].filter(Boolean).join(' · '),!record.enabled))
         if(self) actions.append(button('修改密码','u-outline',()=>edit('change',name)))
@@ -185,7 +189,30 @@ export function accounts({api,toast,user,direct=false,onPasswordChanged}){
       if(actions.childElementCount) row.append(actions)
       pane.append(row)
     }
-    pane.append(el('p','u-note','管理员只能修改自己的密码。听众账号可单独重设密码或停用。'))
+    pane.append(el('p','u-note',tab==='pending'?'请先核实申请人身份。已自设密码的申请通过后即可登录。':'管理员可修改自己的密码，也可为听众重设密码。'))
+  }
+
+  async function approve(record){
+    if(busy)return
+    busy=true
+    const controls=[close,...pane.querySelectorAll('button')]
+    for(const control of controls)control.disabled=true
+    pane.querySelector('.u-feedback')?.remove()
+    try{
+      await api('/api/users',{action:'add',username:record.username||record.user,request:record.id})
+      if(!modal.open)return
+      toast?.(success.approve)
+      await load(success.approve)
+    }catch(error){
+      if(!modal.open)return
+      const warning=el('p','u-feedback',message(error))
+      warning.setAttribute('role','alert')
+      pane.prepend(warning)
+      pane.scrollTop=0
+    }finally{
+      busy=false
+      for(const control of controls)control.disabled=false
+    }
   }
 
   async function load(note=''){
@@ -217,7 +244,7 @@ export function accounts({api,toast,user,direct=false,onPasswordChanged}){
       input.required=true
       input.type=password?'password':'text'
       input.spellcheck=false
-      input.maxLength=password?128:32
+      input.maxLength=password?256:32
       group.append(input)
       form.append(group)
       return input
@@ -241,7 +268,7 @@ export function accounts({api,toast,user,direct=false,onPasswordChanged}){
       current.maxLength=160
     }
     const needsPassword=change || ['add','approve','reset'].includes(mode)
-    const password=needsPassword?field(change || mode==='reset'?'新密码':'初始密码','请设置 12 至 128 位独立密码',true):null
+    const password=needsPassword?field(change || mode==='reset'?'新密码':'初始密码','请设置 6 至 128 位独立密码',true):null
     const repeat=needsPassword?field(change?'确认新密码':'确认密码','再次输入密码',true):null
     const actions=el('div','u-buttons')
     const submit=el('button', ['reject','disable'].includes(mode)?'u-danger u-outline':'u-main',labels[mode])
@@ -263,9 +290,8 @@ export function accounts({api,toast,user,direct=false,onPasswordChanged}){
       const user=name || username.value.trim()
       if(!/^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_.-]{2,31}$/.test(user))
         return invalid('用户名需要 3 至 32 位。首位外可以使用下划线、点或短横线。',username)
-      if(password && (Array.from(password.value).length<12 || password.value!==password.value.trim() ||
-          /[\p{C}\p{Z}]/u.test(password.value.replaceAll(' ',''))))
-        return invalid('密码须为 12 至 128 个可打印字符，首尾不留空格。',password)
+      if(password && !validPassword(password.value))
+        return invalid('密码须为 6 至 128 个可打印字符，首尾不留空格。',password)
       if(change && current.value===password.value) return invalid('新密码不能与当前密码相同。',password)
       if(password && password.value!==repeat.value) return invalid('两次输入的密码不一致。',repeat)
       const data=change?{current_password:current.value,new_password:password.value}

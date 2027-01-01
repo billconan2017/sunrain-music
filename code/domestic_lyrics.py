@@ -77,6 +77,8 @@ def netease(fetch, m):
     pool = {key for key, ((weak, dt), _) in matches.items() if not weak and dt <= 1.5}
     if not pool:
         pool = {key for key, ((_, dt), _) in matches.items() if dt <= 1}
+    if not pool and len(matches)==1:
+        pool = {key for key, ((weak,dt), _) in matches.items() if not weak and dt<=2.5}
     order = sorted(matches, key=lambda k: (k not in pool, matches[k][0], k))
     for key in order[:2]:
         doc = _lookup(fetch, LYRIC, id=key, lv=-1, kv=-1, tv=-1)

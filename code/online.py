@@ -1,4 +1,4 @@
-"""One low-priority scanner owns all SQLite changes; at most one outbound request."""
+"""One low-priority catalog writer with up to two concurrent metadata lookups."""
 import concurrent.futures,json,time,sqlite3,logging,threading
 from contextlib import closing
 from pathlib import Path
@@ -50,9 +50,14 @@ def status(c):
         '联网补全中' if count('pending') else '等待重试' if left else '等待本地检查')
     return dict(enabled=enabled,phase=phase,checked=sum(counts.values())-left-count('skip')-count('local'),pending=left,
         lyrics=counts.get(('applied','lyrics'),0),covers=counts.get(('applied','cover'),0),
+        lyric_pending=counts.get(('pending','lyrics'),0),lyric_retry=counts.get(('retry','lyrics'),0),
+        lyric_skipped=counts.get(('skip','lyrics'),0),cover_pending=counts.get(('pending','cover'),0),
+        cover_retry=counts.get(('retry','cover'),0),
         lyric_missing=counts.get(('missing','lyrics'),0),
         lyric_auto_by_source=dict(c.execute("""SELECT provider,count(*) FROM xb_remote
                                           WHERE kind='lyrics' AND status='applied' GROUP BY provider""")),
+        cover_auto_by_source=dict(c.execute("""SELECT provider,count(*) FROM xb_remote
+                                          WHERE kind='cover' AND status='applied' GROUP BY provider""")),
         lyric_review=c.execute('SELECT count(*) FROM studio_flags WHERE has_candidate=1').fetchone()[0],
         cover_review=c.execute('SELECT count(*) FROM xb_cover_review').fetchone()[0],
         retry=count('retry'),skipped=count('skip'),problems=troubles,
@@ -78,12 +83,12 @@ BASE="""SELECT t.id,t.meta,t.tab,t.cover_key,t.has_candidate,t.lyric_status,
                JOIN lyrics l USING(id) LEFT JOIN studio_decision d USING(id)
                WHERE t.id=? AND NOT EXISTS(SELECT 1 FROM xb_todo WHERE id=t.id)"""
 def old_candidate(r,m):
-    # Only the previous matcher's unreviewed, version-bound LRCLIB result.
+    # A second opinion must belong to the same recording and unedited revision.
     if not r['has_candidate'] or not r['candidate'] or r['edited'] or r['reported']:return False
     try:prev=json.loads(r['candidate'])
     except (TypeError,ValueError):return False
-    return (isinstance(prev,dict) and prev.get('provider')=='LRCLIB' and prev.get('grade')=='review'
-            and prev.get('reason')=='network' and 'match_note' not in prev and prev.get('id')==r['id']
+    return (isinstance(prev,dict) and prev.get('provider') in ('LRCLIB','网易云音乐') and prev.get('grade')=='review'
+            and prev.get('reason')=='network' and prev.get('id')==r['id']
             and prev.get('basis')==m.get('lyric_revision') and bool(prev.get('revision'))
             and prev['revision']==m.get('candidate_revision'))
 
@@ -119,6 +124,31 @@ def upgrade_lyrics(c):
                          WHERE rowid=? AND id=? AND kind='lyrics' AND status=?""",(priority,pos,key,status_))
         if rows:put(c,lyrics_v2_cursor=rows[-1][0])
         if len(rows)<48:put(c,lyrics_v2=1)
+
+def second_pass(c):
+    """One restartable pass over past misses. Never clear a candidate on failure."""
+    if state(c,'assets_v3') or not state(c,'lyrics_v2'):return
+    cursor=int(state(c,'assets_v3_cursor') or 0)
+    before=int(state(c,'assets_v3_started') or time.time())
+    rows=c.execute("""SELECT rowid,id,kind,status FROM xb_remote WHERE rowid>? AND ts<?
+        AND ((status='missing' AND reason='no_match') OR
+             (status='candidate' AND kind='lyrics' AND provider IN ('LRCLIB','网易云音乐')))
+        ORDER BY rowid LIMIT 32""",(cursor,before)).fetchall()
+    queue=[]
+    for pos,key,kind,status_ in rows:
+        r=c.execute(BASE,(key,)).fetchone()
+        if not r or r['edited'] or r['reported']:continue
+        m=json.loads(r['meta'])
+        if not needed(r,m,kind) or (kind=='lyrics' and not local_gate(r)):continue
+        if status_=='candidate' and not old_candidate(r,m):continue
+        # Mix the second pass into the ordinary queue; playback keeps priority.
+        queue.append((pos,key,kind,status_,before))
+    with c:
+        c.executemany("""UPDATE xb_remote SET status='pending',reason='second_opinion',due=0,
+            priority=20 WHERE rowid=? AND id=? AND kind=? AND status=? AND ts<?""",queue)
+        put(c,assets_v3_started=before)
+        if rows:put(c,assets_v3_cursor=rows[-1][0])
+        if len(rows)<32:put(c,assets_v3=1)
 
 def needed(r,m,kind):
     locks=set(m.get('locks') or ())
@@ -181,15 +211,15 @@ def current_file(r,kind):
 def save(c,k,kind,original,data,snapshot,unchanged):
     # Call only inside the short commit transaction after all network I/O.
     r=c.execute(BASE,(k,)).fetchone()
-    if (not r or r['meta']!=original or not needed(r,json.loads(original),kind)
+    m=json.loads(original)
+    if (not r or r['meta']!=original or not needed(r,m,kind)
             or (kind=='lyrics' and (r['doc']!=snapshot['doc'] or r['candidate']!=snapshot['candidate']))
             or any(r[field]!=snapshot[field] for field in ('path','ver','sig','attachments'))):
         changed(c,k,kind,r);return
     if kind=='lyrics' and r['has_candidate'] and (not data or data['grade']!='exact' or not local_gate(r)):
-        mark(c,k,kind,'candidate','LRCLIB','kept_for_review');return
+        mark(c,k,kind,'candidate',m.get('candidate_provider') or 'LRCLIB','kept_for_review');return
     if not data:
         mark(c,k,kind,'missing',reason='no_match');return
-    m=json.loads(original)
     if not unchanged:
         mark(c,k,kind,'skip',reason='stale');return
     exact=data['grade']=='exact'
@@ -232,18 +262,24 @@ def save(c,k,kind,original,data,snapshot,unchanged):
 class Online:
     def __init__(self,c):
         setup(c)
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='xb_av_identity'").fetchone():
+            import listen_order
+            listen_order.load_corrections(c)
         self.c=c;self.fetch=Fetch(check)
-        self.pool=concurrent.futures.ThreadPoolExecutor(max_workers=1,thread_name_prefix='text-art')
+        self.pool=concurrent.futures.ThreadPoolExecutor(max_workers=2,thread_name_prefix='text-art')
         self.future=None;self.next=0;self.fresh=0
+        self.extra=None
         self.wakeup=threading.Event()
     def wait(self):
         # The future callback only wakes the owner. It never touches SQLite.
-        self.wakeup.wait(.45 if self.future else 3)
+        self.wakeup.wait(.45 if self.future or self.extra else 3)
         self.wakeup.clear()
-    def next_job(self,blocked=()):
+    def next_job(self,blocked=(),exclude=None):
         if len(blocked)==2:return
         where=' AND kind=?' if blocked else ''
         params=('cover' if 'lyrics' in blocked else 'lyrics',) if blocked else ()
+        if exclude is not None:
+            where+=' AND id<>?';params+= (exclude,)
         pending=self.c.execute("SELECT id,kind,attempts,priority FROM xb_remote WHERE status='pending'"
                                +where+" ORDER BY priority DESC,due,rowid LIMIT 1",params).fetchone()
         # Leave a slot for the oldest due job even under sustained foreground demand.
@@ -270,16 +306,19 @@ class Online:
                     c.execute("INSERT OR IGNORE INTO xb_remote(id,kind,status) VALUES(?,'local','local')",(r[0],))
             if len(rows)<45:put(c,remote_migrated=1)
     def tick(self):
+        # Only this thread reads and commits jobs. Completed network calls
+        # carry immutable snapshots and are checked again inside save().
+        if self.extra and (not self.future or (self.extra[0].done() and not self.future.done())):
+            prior=(self.future,self.job) if self.future else None
+            self.future,self.job=self.extra
+            self.extra=prior
         done=self.future is not None and self.future.done()
         if not done and time.monotonic()<self.next:return
         self.next=time.monotonic()+.24
         c=self.c
         try:
             if not allowed(c) or state(c,'paused') or (DATA/'pause').exists():return
-            if self.future:
-                if not done:
-                    self.seed()
-                    return
+            if done:
                 f=self.future;self.future=None
                 k,kind,attempts,snapshot=self.job
                 try:
@@ -296,7 +335,20 @@ class Online:
                     with c:mark(c,k,kind,'retry',reason=why,delay=min(43200,240*2**min(8,attempts)))
             self.seed()
             upgrade_lyrics(c)
-            job=self.next_job(self.fetch.blocked())
+            if not self.future:second_pass(c)
+            if self.extra and not self.future:
+                self.future,self.job=self.extra
+                self.extra=None
+            if self.extra:return
+            if self.future:
+                # Only overlap network waits when local analysis is idle,
+                # reserving CPU, disk and memory for playback and the NAS.
+                if (self.future.done() or state(c,'scan_pressure') not in ('0','1')
+                        or float(state(c,'host_cpu') or 100)>=62
+                        or float(state(c,'host_memory') or 100)>=87
+                        or float(state(c,'host_iowait') or 100)>=15
+                        or c.execute("SELECT 1 FROM xb_todo LIMIT 1").fetchone()):return
+            job=self.next_job(self.fetch.blocked(),self.job[0] if self.future else None)
             if not job:return
             k,kind,attempts=job
             r=c.execute(BASE,(k,)).fetchone()
@@ -304,9 +356,11 @@ class Online:
                 with c:changed(c,k,kind)
                 return
             m=json.loads(r['meta'])
-            self.job=k,kind,attempts,r
-            self.future=self.pool.submit(getattr(self.fetch,kind),m)
-            self.future.add_done_callback(lambda _:self.wakeup.set())
+            ticket=k,kind,attempts,r
+            future=self.pool.submit(getattr(self.fetch,kind),m)
+            if self.future:self.extra=future,ticket
+            else:self.future,self.job=future,ticket
+            future.add_done_callback(lambda _:self.wakeup.set())
         except Exception as e:
             c.rollback()
             self.next=time.monotonic()+12

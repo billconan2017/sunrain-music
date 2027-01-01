@@ -53,7 +53,9 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
       <section class="st-scan" data-st="network" aria-label="联网刮削进度" hidden>
         <header><strong>联网刮削</strong><span data-st="phase"></span>${btn('toggleOnline','暂停联网')}</header>
         <div><span>联网任务</span><progress data-st="progress" aria-label="联网检查进度"></progress><b data-st="checked"></b></div>
-        <footer data-st="stats"></footer><small class="st-privacy" data-st="lyricSources"></small><small class="st-privacy">歌词和封面分开计数。仅查询曲目信息，不发送音频、文件名、路径或账号凭据。</small><p class="st-attention" data-st="warning" hidden></p>
+        <footer data-st="stats"></footer><small class="st-privacy" data-st="lyricSources"></small>
+        <small class="st-privacy" data-st="coverSources"></small>
+        <small class="st-privacy">仅统计补全任务。已有的本地歌词和封面不计入待查询。不发送音频、文件名、路径或账号凭据。</small><p class="st-attention" data-st="warning" hidden></p>
       </section>
     </div>
     <div class="st-metrics" data-st="metrics"></div>
@@ -90,8 +92,10 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
     find('progress').value=o.checked||0
     find('checked').textContent=n(o.checked)+' / '+n(total)
     find('stats').textContent='待查询 '+n(Math.max(0,o.pending-o.retry))+'　重试 '+n(o.retry)+'　已补歌词 '+n(o.lyrics)+'　已补封面 '+n(o.covers)+'　跳过 '+n(o.skipped)
-    const sources=o.lyric_auto_by_source||{}
-    find('lyricSources').textContent='歌词自动采用 · 网易云音乐 '+n(sources['网易云音乐']||0)+'　LRCLIB '+n(sources.LRCLIB||0)+'　待核对 '+n(o.lyric_review||0)+'　未匹配 '+n(o.lyric_missing||0)
+    const counts=(sources={},extra)=>['网易云音乐','酷狗音乐','酷我音乐',...extra]
+      .map(k=>k+' '+n(sources[k]||0)).join('　')
+    find('lyricSources').textContent='歌词 · 待查 '+n(o.lyric_pending||0)+'　重试 '+n(o.lyric_retry||0)+'　待核对 '+n(o.lyric_review||0)+'　未匹配 '+n(o.lyric_missing||0)+'　跳过 '+n(o.lyric_skipped||0)+'　已采用 · '+counts(o.lyric_auto_by_source,['LRCLIB'])
+    find('coverSources').textContent='封面 · 待查 '+n(o.cover_pending||0)+'　重试 '+n(o.cover_retry||0)+'　待核对 '+n(o.cover_review||0)+'　已采用 · '+counts(o.cover_auto_by_source,['Cover Art Archive','本地同专辑'])
     find('warning').hidden=!o.last_error
     find('warning').textContent=o.last_error||''
     find('lyric-count').textContent=n(o.lyric_review)

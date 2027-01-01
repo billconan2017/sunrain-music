@@ -1,6 +1,8 @@
 """Restricted metadata transport. Fetch only JSON records, lyric text and front JPEG/PNG artwork."""
 import os, re, json, time, math, unicodedata as ud, urllib.request as u, urllib.parse as p, urllib.error
 from collections import OrderedDict
+import threading
+import listen_order
 from email.utils import parsedate_to_datetime
 from lyric_lookup import SPECIAL, VERSION
 from phase2_lyrics import resolve
@@ -33,8 +35,17 @@ class NoRedirect(u.HTTPRedirectHandler):
 def clean(s):
     return ' '.join(simplified(ud.normalize('NFKC',str(s or ''))).casefold().split())
 
+def lookup_meta(m):
+    """Search by the listener-facing name. All identity and revision fields stay local."""
+    if 'title' in (m.get('locks') or ()) or not safe(m.get('title')):return m
+    title=listen_order.display(m).get('title')
+    return dict(m,title=title) if title and title!=m['title'] else m
+
+def spelling(s):
+    return clean(s).translate(str.maketrans({'’':"'",'‘':"'",'–':'-','—':'-'}))
+
 def people(s):
-    return tuple(sorted(x.strip() for x in re.split(r'\s*(?:[,、;&；]|\bfeat\.?\s+)\s*',clean(s)) if x.strip()))
+    return tuple(sorted(x.strip() for x in re.split(r'\s*(?:[,、;&；]|\bfeat\.?\s+)\s*',spelling(s)) if x.strip()))
 
 def safe(s):
     return isinstance(s,str) and 0<len(s)<=150 and not _AD.search(s) and not re.search(
@@ -53,11 +64,11 @@ def eligible(m):
 
 def compare(m,title,artist,album,seconds):
     if not safe(title) or not safe(artist) or (album and not safe(album)):return
-    if clean(title)!=clean(m['title']) or people(artist)!=people(m['artist']) or special(title+' '+str(album or '')):return
+    if spelling(title)!=spelling(m['title']) or people(artist)!=people(m['artist']) or special(title+' '+str(album or '')):return
     if type(seconds) not in (float,int) or not math.isfinite(seconds):return
     delta=abs(seconds-m['duration'])
     if delta>3:return
-    exact=bool(album and clean(album)==clean(m.get('album')) and not is_placeholder(album)
+    exact=bool(album and spelling(album)==spelling(m.get('album')) and not is_placeholder(album)
                and not re.search(r'群星|合集|合辑|精选集|unknown|various artists|无专辑',album,re.I))
     return (not exact,round(delta,3))
 
@@ -139,12 +150,21 @@ def parse_text(m,record,unique=True):
         # with a local sidecar is adjudicated on the main DB thread, never here.
         strong=(album and delta<=1.5 and unique and script and sound
                 and m.get('lyric_status') in ('none','review'))
-        support=bool(not album and unique and synced and sound and script and delta<=1)
+        # Multiple catalog IDs for a single recording are common on reissues.
+        # No single ambiguous source can publish. Two independent matching
+        # timelines may corroborate it; never weaken the identity gate.
+        support=bool(synced and sound and script and delta<=1 and not strong)
         why=('歌词文字与语种或标题不一致' if not script else '时长相差超过 1.5 秒' if delta>1.5 else
              '有多个录音版本' if not unique else '缺少一致的专辑信息' if not album else
              '歌词时间格式待核对' if not sound else '歌名、完整署名、专辑和时长一致')
         if delta>1.5 or (not album and not support):
             lines=[dict(text=i['text'],start_ms=None) for i in lines];synced=False
+        # A small length difference in an otherwise unique, same-release
+        # match can justify the text, never the timing.
+        if (album and 1.5<delta<=2.5 and unique and sound and script
+                and m.get('lyric_status')=='none' and len(lines)>=8):
+            strong=True
+            why='同专辑唯一匹配，时长差异仅采用静态文本'
         return dict(status='synced' if synced else 'static',lines=lines,offset_ms=0,delta=delta,
                     unique=bool(unique),album_match=album,corroborate=support,match_note=why,
                     provider='LRCLIB',record_id=rid,grade='exact' if strong else 'review')
@@ -155,24 +175,47 @@ class Fetch:
         self.client=u.build_opener(u.ProxyHandler({}),NoRedirect())
         self.next={};self.cache=OrderedDict();self.bytes=0
         self.cooldown={}
+        self.guard=threading.RLock()
+        self.lanes={}
+        self.failures={}
+        from china_catalog import LYRIC_SITES,COVER_SITES
+        self.lyric_sites=tuple(LYRIC_SITES)
+        self.cover_sites=tuple(COVER_SITES)
     def blocked(self):
-        # Called by the scheduler only when the network thread is idle.
         now=time.monotonic()
-        sites={name for name,end in self.cooldown.items() if end>now}
+        with self.guard:sites={name for name,end in self.cooldown.items() if end>now}
         result=set()
-        if 'LRCLIB' in sites and '网易云' in sites:result.add('lyrics')
-        if sites & {'网易云','网易云封面'} and sites & {'MusicBrainz','CAA'}:result.add('cover')
+        if all(s in sites for s in ('LRCLIB','网易云',*self.lyric_sites)):result.add('lyrics')
+        if (sites & {'网易云','网易云封面'} and sites & {'MusicBrainz','CAA'}
+                and all(s in sites or s+'封面' in sites for s in self.cover_sites)):result.add('cover')
         return result
     def raw(self,site,url,image=False):
+        # Only distinct providers may overlap. One shared quota, cache and
+        # cooldown per provider, even if both network slots select it.
+        with self.guard:lane=self.lanes.setdefault(site,threading.Lock())
+        with lane:
+            try:
+                data=self._read(site,url,image)
+                self.failures[site]=0
+                return data
+            except Cooling:raise
+            except Temporary:
+                with self.guard:
+                    n=self.failures.get(site,0)+1
+                    self.failures[site]=n
+                    if n>=3:self.cooldown[site]=max(self.cooldown.get(site,0),time.monotonic()+min(1800,60*2**min(5,n-3)))
+                raise
+    def _read(self,site,url,image):
         key=(site,url)
-        if key in self.cache:
-            self.cache.move_to_end(key);return self.cache[key]
+        with self.guard:
+            if key in self.cache:
+                self.cache.move_to_end(key);return self.cache[key]
         if not url.startswith('https://'):raise Invalid()
         start=time.monotonic()
         if self.cooldown.get(site,0)>start:raise Cooling(site,self.cooldown[site]-start)
         time.sleep(max(0,self.next.get(site,0)-start))
         self.gate()
-        self.next[site]=time.monotonic()+{'LRCLIB':1.6,'MusicBrainz':1.6,'网易云':2.2,'CAA':1.6}.get(site,1.25)
+        self.next[site]=time.monotonic()+{'LRCLIB':1.15,'MusicBrainz':1.6,'网易云':1.35,'CAA':1.6}.get(site,1.25)
         limit=3500000 if image else 1800000
         for hop in range(5):
             req=u.Request(url,headers={'User-Agent':agent(),
@@ -191,7 +234,7 @@ class Fetch:
                     self.gate();continue
                 if e.code in (404,400):return b''
                 if e.code in (403,429,503):
-                    self.cooldown[site]=time.monotonic()+retry_seconds(e.headers.get('Retry-After',''))
+                    with self.guard:self.cooldown[site]=time.monotonic()+retry_seconds(e.headers.get('Retry-After',''))
                 raise Temporary(site+' HTTP '+str(e.code)) from None
             except (OSError,TimeoutError):raise Temporary(site+' 连接失败') from None
         else:raise Invalid()
@@ -199,9 +242,10 @@ class Fetch:
         if image:
             raw=_thumb(raw)
             if not raw:raise Invalid()
-        self.cache[key]=raw;self.bytes+=len(raw)
-        while self.bytes>10*1024**2 or len(self.cache)>300:
-            self.bytes-=len(self.cache.popitem(last=False)[1])
+        with self.guard:
+            self.cache[key]=raw;self.bytes+=len(raw)
+            while self.bytes>10*1024**2 or len(self.cache)>300:
+                self.bytes-=len(self.cache.popitem(last=False)[1])
         return raw
     def obj(self,site,base,**kwargs):
         url=base+('?' + p.urlencode(kwargs) if kwargs else '')
@@ -210,21 +254,40 @@ class Fetch:
         try:return json.loads(data)
         except (ValueError,UnicodeError):
             # Never replay an invalid 200 response indefinitely from the cache.
-            self.bytes-=len(self.cache.pop((site,url),b''))
+            with self.guard:self.bytes-=len(self.cache.pop((site,url),b''))
             raise Temporary(site+' 响应异常')
+    def _available_first(self,routes,site_index=0):
+        # Prefer a source ready now rather than making both slots sleep on
+        # the same site. Stable sort preserves the normal provider order.
+        now=time.monotonic()
+        with self.guard:
+            def busy(route):
+                site=route[site_index]
+                lane=self.lanes.get(site)
+                return bool(lane and lane.locked()) or self.next.get(site,0)>now+.1
+            return sorted(routes,key=busy)
     def lyrics(self,m):
+        import china_catalog
         from domestic_lyrics import netease
         if not eligible(m) or 'lyrics' in (m.get('locks') or ()):return
+        m=lookup_meta(m)
         cn=re.search('[\u3400-\u9fff]',m['title']+m['artist'])
-        sources=[('网易云',lambda:netease(self,m)),('LRCLIB',lambda:self.lrclib(m))]
-        found=None;errors=[]
-        for site,query in (sources if cn else reversed(sources)):
+        sources=[('网易云',lambda:netease(self,m))]
+        sources.extend((site,lambda s=site:china_catalog.lyrics(self,m,s)) for site in self.lyric_sites)
+        sources.insert(len(sources) if cn else 0,('LRCLIB',lambda:self.lrclib(m)))
+        found=None;errors=[];evidence=[]
+        for site,query in self._available_first(sources):
             try:
                 left=self.cooldown.get(site,0)-time.monotonic()
                 if left>0:raise Cooling(site,left)
                 result=query()
+                if not result:continue
+                if result['grade']=='exact':return result
+                for prev in evidence:
+                    match=combine_sources(prev,result)
+                    if match['grade']=='exact':return match
+                evidence.append(result)
                 found=combine_sources(found,result)
-                if found and found['grade']=='exact':return found
             except Temporary as e:errors.append(e)
             except (Invalid,ValueError,TypeError,AttributeError,KeyError):continue
         if found:return found
@@ -246,6 +309,8 @@ class Fetch:
         if not matches:return
         pool={key for score,_,key in matches if not score[0] and score[1]<=1.5}
         if not pool:pool={key for score,_,key in matches if score[1]<=1}
+        if not pool and len(matches)==1 and matches[0][0][0] is False and matches[0][0][1]<=2.5:
+            pool={matches[0][2]}
         matches.sort(key=lambda item:(item[2] not in pool,item))
         for score,_,key in matches[:2]:
             record=self.obj('LRCLIB',api+'get/'+str(key))
@@ -307,17 +372,24 @@ class Fetch:
                     match_artist=artist,match_album=album,pic=pic,
                     reason='专辑名称不同或缺失' if weak else '多版录音或时长、专辑待核对')
     def cover(self,m):
+        import china_catalog
+        if 'cover' in (m.get('locks') or ()):return
+        if 'kind' in m and not eligible(m):return
+        m=lookup_meta(m)
         errors=[];alternate=None
-        cn=re.search('[\u3400-\u9fff]',m['title']+m['artist'])
-        routes=((self.netease,'网易云','网易云封面'),(self.brainz,'MusicBrainz','CAA'))
-        for source,search,image in (routes if cn else reversed(routes)):
+        routes=[(self.netease,'网易云','网易云封面')]
+        routes.extend((lambda meta,s=site:china_catalog.cover(self,meta,s),site,site+'封面')
+                      for site in self.cover_sites)
+        # MusicBrainz is a last resort. An unavailable fallback does not
+        # discard a domestic candidate or delay other valid local matches.
+        for source,search,image in self._available_first(routes,1)+[(self.brainz,'MusicBrainz','CAA')]:
             try:
                 for site in (search,image):
                     left=self.cooldown.get(site,0)-time.monotonic()
                     if left>0:raise Cooling(site,left)
                 data=source(m)
                 if data and data['grade']=='exact':return data
-                if data:alternate=data
+                if data and not alternate:alternate=data
             except Temporary as e:errors.append(e)
             except (Invalid,ValueError,TypeError,AttributeError,KeyError):continue
         if alternate:return alternate

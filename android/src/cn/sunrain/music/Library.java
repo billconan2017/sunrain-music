@@ -43,7 +43,8 @@ final class Library {
     private volatile boolean closed;
     private volatile List<Item> index;
     private final Object scanLock=new Object();
-    enum Issue { ADDRESS, SESSION, EMPTY_LOGIN, WRONG_LOGIN, EXPIRED, HTTP, SIZE, API, REFRESH }
+    enum Issue { ADDRESS, SESSION, EMPTY_LOGIN, WRONG_LOGIN, EXPIRED, HTTP, SIZE, API, REFRESH,
+        REQUEST_NAME, REQUEST_PASSWORD, REQUEST_TAKEN, REQUEST_LIMIT, REQUEST_FAILED }
     static final class Bookmark {
         final String id,title;
         final int position;
@@ -101,6 +102,23 @@ final class Library {
             result.webToken=(String)jwt;
         return result;
     }
+    static void register(String endpoint,String name,String password) throws Exception {
+        String base=address(endpoint);
+        if (!name.matches("[A-Za-z0-9\\u4e00-\\u9fff][A-Za-z0-9\\u4e00-\\u9fff_.-]{2,31}"))
+            throw new Error(Issue.REQUEST_NAME);
+        int length=password.codePointCount(0,password.length());
+        if (length<6 || length>128 || !password.equals(password.trim())
+                || !password.replace(" ","").matches("[^\\p{C}\\p{Z}]*"))
+            throw new Error(Issue.REQUEST_PASSWORD);
+        // The registration form has no playback credentials. Its only origin is
+        // the selected server's scheme and authority, even under a reverse-proxy path.
+        URI site=new URI(base);
+        String origin=site.getScheme()+"://"+site.getRawAuthority();
+        JSONObject body=new JSONObject().put("username",name).put("password",password);
+        byte[] result=read(base+"/api/register",body,8192,null,origin);
+        Object message=new JSONObject(new String(result,StandardCharsets.UTF_8)).opt("message");
+        if (!(message instanceof String) || ((String)message).trim().isEmpty()) throw new Error(Issue.REQUEST_FAILED);
+    }
     synchronized JSONObject session() throws Exception {
         return new JSONObject().put("base",base).put("username",user)
             .put("subsonicSalt",salt).put("subsonicToken",token);
@@ -133,6 +151,9 @@ final class Library {
         }
     }
     private static byte[] read(String address, JSONObject body, int limit, String bearer) throws Exception {
+        return read(address,body,limit,bearer,null);
+    }
+    private static byte[] read(String address, JSONObject body, int limit, String bearer, String origin) throws Exception {
         BrowseRequest page=BrowseRequest.owner.get();
         if (page!=null) page.check();
         HttpURLConnection c = (HttpURLConnection)new URL(address).openConnection();
@@ -140,6 +161,7 @@ final class Library {
         c.setReadTimeout(14000);
         c.setInstanceFollowRedirects(false);
         c.setUseCaches(false);
+        if (origin!=null) c.setRequestProperty("Origin",origin);
         if (bearer!=null) c.setRequestProperty("X-ND-Authorization","Bearer "+bearer);
         try {
             if (page!=null) { page.active=c; page.check(); }
@@ -153,6 +175,11 @@ final class Library {
             }
             int code = c.getResponseCode();
             if (page!=null) page.check();
+            if (origin!=null && code!=200) {
+                if (code==409) throw new Error(Issue.REQUEST_TAKEN);
+                if (code==429) throw new Error(Issue.REQUEST_LIMIT);
+                throw new Error(Issue.REQUEST_FAILED,code);
+            }
             if (code==403 && bearer!=null) throw new Error(Issue.HTTP,403);
             if (code == 401 || code == 403)
                 throw new Error(body != null && bearer==null ? Issue.WRONG_LOGIN : Issue.EXPIRED);

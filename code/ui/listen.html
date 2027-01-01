@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="/listen.css?v=116">
 <link rel="stylesheet" href="/deck.css?v=113">
 <link rel="stylesheet" href="/studio.css?v=115">
-<script type="module" src="/sunrain.js?v=117"></script>
+<script type="module" src="/sunrain.js?v=119"></script>
 </head>
 <body>
 <main id="auth" hidden>
@@ -19,7 +19,8 @@
  <form id="signin">
    <div class="compact-logo logo"></div><h1>登录音乐库</h1>
    <label>用户名<input id="username" autocomplete="username" maxlength="32" placeholder="输入账号" required></label>
-   <label id="pw">密码<input id="password" autocomplete="current-password" type="password" maxlength="160" placeholder="输入密码" required></label>
+   <label id="pw">密码<input id="password" autocomplete="current-password" type="password" maxlength="320" placeholder="输入密码" required></label>
+   <label id="confirmPw" hidden>确认密码<input id="confirmPassword" autocomplete="new-password" type="password" maxlength="256" placeholder="再次输入密码" disabled></label>
    <p id="message" role="status"></p>
    <button id="loginButton" class="main-btn">登录</button>
    <button id="apply" type="button" class="link">申请听众账号</button>

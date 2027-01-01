@@ -38,7 +38,7 @@ def write_new(path, data):
 
 
 def initialize(sources):
-    from accounts import USERNAME
+    from accounts import USERNAME, valid_new_password
     if ACCOUNT.exists() or (DATA/'full.sqlite').exists():
         raise SystemExit('Account or database exists. Setup only runs on an empty instance.')
     if ROOTS.exists() and json.loads(ROOTS.read_text()) != sources:
@@ -49,9 +49,11 @@ def initialize(sources):
     if not USERNAME.fullmatch(user):
         raise SystemExit('Invalid username')
     warnings.simplefilter('error', getpass.GetPassWarning)
-    pw = getpass.getpass('管理员密码 (12–160 字符) > ')
-    if not 12 <= len(pw) <= 160 or pw != getpass.getpass('确认密码 > '):
-        raise SystemExit('Invalid length or mismatched password')
+    pw = getpass.getpass('管理员密码 (6–128 字符) > ')
+    if not valid_new_password(pw):
+        raise SystemExit('密码须为 6 至 128 个可打印字符，首尾不留空格。')
+    if pw != getpass.getpass('确认密码 > '):
+        raise SystemExit('两次输入的密码不一致。')
     salt = secrets.token_bytes(24)
     digest = hashlib.pbkdf2_hmac('sha256', pw.encode(), salt, 400000).hex()
     if not ROOTS.exists():

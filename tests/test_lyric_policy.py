@@ -45,6 +45,21 @@ class Rules(unittest.TestCase):
         b['lines']=[dict(x,start_ms=x['start_ms']+4000) for x in a['lines']]
         self.assertEqual(remote.combine_sources(a,b)['grade'],'review')
 
+    def test_two_sources_for_reissued_recording_and_static_fallback(self):
+        a=parsed(unique=False)
+        self.assertEqual(a['grade'],'review')
+        b=dict(a,provider='酷狗音乐')
+        self.assertEqual(remote.combine_sources(a,b)['grade'],'exact')
+        d=parsed(duration=152)
+        self.assertEqual((d['status'],d['grade']),('static','exact'))
+        self.assertTrue(all(r['start_ms'] is None for r in d['lines']))
+        self.assertEqual(parsed(unique=False,duration=152)['grade'],'review')
+        self.assertEqual(parsed(duration=152,albumName='未确定')['grade'],'review')
+        self.assertEqual(parsed(duration=153)['grade'],'review')
+        self.assertEqual(parsed(meta(language='en'),duration=152)['grade'],'review')
+        self.assertEqual(remote.lookup_meta(meta(title='01.样本'))['title'],'样本')
+        self.assertEqual(remote.lookup_meta(meta(title='01.样本',locks=['title']))['title'],'01.样本')
+
 
 class Regrade(unittest.TestCase):
     def setUp(self):
@@ -93,6 +108,15 @@ class Regrade(unittest.TestCase):
         r=self.fixture('header_ar')
         self.assertEqual(self.status(),'candidate')
         self.assertEqual(self.save(r,parsed())['doc'],r['doc'])
+
+    def test_second_pass_requeues_only_once_and_keeps_old_evidence(self):
+        r=self.fixture()
+        with self.c:self.c.execute("UPDATE xb_remote SET status='candidate',provider='网易云音乐',ts=1")
+        online.second_pass(self.c)
+        self.assertEqual(self.status(),'pending')
+        self.assertEqual(self.save(r,None)['candidate'],r['candidate'])
+        online.second_pass(self.c)
+        self.assertEqual(self.status(),'candidate')
 
     def test_locked(self):
         r=self.fixture(locks=['lyrics'])

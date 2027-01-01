@@ -45,6 +45,7 @@ public final class MainActivity extends Activity {
     private final ArrayList<Item> items = new ArrayList<>();
     private PlaybackService music;
     private boolean tv;
+    private View signupBack;
     private final TvPolicy playback=new TvPolicy();
     private final TvPolicy.Horizontal horizontal=new TvPolicy.Horizontal();
     private boolean enterPage;
@@ -268,7 +269,8 @@ public final class MainActivity extends Activity {
         return super.onKeyDown(code,key);
     }
     private void back() {
-        if (opened && api!=null) expand(false);
+        if (api==null && signupBack!=null && signupBack.isEnabled()) signupBack.performClick();
+        else if (opened && api!=null) expand(false);
         else if (actionRow!=null) setAction(null);
         else if (tv && api!=null && search!=null && search.hasFocus()) {
             keyboardOff();
@@ -432,9 +434,10 @@ public final class MainActivity extends Activity {
     }
     private void login() {
         CarBrowserService.setEnabled(this,false);
-        login(BuildOptions.DEFAULT_SERVER,"","",true);
+        login(BuildOptions.DEFAULT_SERVER,"","",true,false,false);
     }
-    private void login(String address,String account,CharSequence draft,boolean keep) {
+    private void login(String address,String account,CharSequence draft,boolean keep,boolean signup,boolean sent) {
+        signupBack=null;
         opened = lyricMode = false;
         genreId=genreName="";
         artistId=artistName=artistSearch=artistInitial="";
@@ -452,14 +455,15 @@ public final class MainActivity extends Activity {
         int inset=Math.max(dp(23),(getResources().getDisplayMetrics().widthPixels-dp(456))/2);
         column.setPadding(inset,dp(16),inset,dp(24));
         scroll.addView(column);
-        FrameLayout head=put(column,new FrameLayout(this),FILL,124);
+        FrameLayout head=put(column,new FrameLayout(this),FILL,signup?76:124);
         head.setBackground(new Horizon());
         ImageView logo = new ImageView(this);
         logo.setImageResource(R.drawable.logo);
-        head.addView(logo,new FrameLayout.LayoutParams(dp(92),dp(92),Gravity.CENTER));
+        int logoSize=dp(signup?62:92);
+        head.addView(logo,new FrameLayout.LayoutParams(logoSize,logoSize,Gravity.CENTER));
         center(put(column,text(s(R.string.app_name),30,TEXT,true),FILL,WRAP));
         gap(column,4);
-        center(put(column,text(s(R.string.welcome),15,DIM,false),FILL,WRAP));
+        center(put(column,text(s(signup?R.string.signup:sent?R.string.request_sent:R.string.welcome),15,sent?MINT:DIM,false),FILL,WRAP));
         gap(column,22);
         put(column,text(s(R.string.server),13,MINT,true),FILL,27);
         EditText host = put(column,entry(s(R.string.server_hint),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI),FILL,54);
@@ -476,14 +480,14 @@ public final class MainActivity extends Activity {
         lead(name,R.drawable.person,DIM,19);
         gap(column,12);
         FrameLayout passwordRow=put(column,new FrameLayout(this),FILL,54);
-        EditText password = entry(s(R.string.password),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        EditText password = entry(s(signup?R.string.set_password:R.string.password),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         passwordRow.addView(password);
         password.setPadding(dp(15),0,dp(54),0);
         lead(password,R.drawable.lock,DIM,19);
-        password.setAutofillHints(AUTOFILL_HINT_PASSWORD);
+        password.setAutofillHints(signup?"newPassword":AUTOFILL_HINT_PASSWORD);
         password.setSaveEnabled(false);
         password.setText(draft);
-        password.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        password.setImeOptions((signup?EditorInfo.IME_ACTION_NEXT:EditorInfo.IME_ACTION_DONE)|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         ImageButton reveal = icon(R.drawable.eye,s(R.string.show_password),() -> {});
         passwordRow.addView(reveal,new FrameLayout.LayoutParams(dp(50),dp(50),Gravity.END|Gravity.CENTER_VERTICAL));
         reveal.setColorFilter(DIM);
@@ -497,15 +501,29 @@ public final class MainActivity extends Activity {
             reveal.setImageResource(show?R.drawable.eye_off:R.drawable.eye);
             reveal.setContentDescription(show?s(R.string.hide_password):s(R.string.show_password));
         });
+        EditText confirm=entry(s(R.string.confirm_password),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        if (signup) {
+            gap(column,12);
+            put(column,confirm,FILL,54);
+            lead(confirm,R.drawable.lock,DIM,19);
+            confirm.setSaveEnabled(false);
+            confirm.setAutofillHints("newPassword");
+            confirm.setImeOptions(EditorInfo.IME_ACTION_DONE|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+            gap(column,10);
+            put(column,text(s(R.string.signup_hint),13,DIM,false),FILL,WRAP);
+            gap(column,12);
+        }
         CheckBox remember=put(column,new CheckBox(this),FILL,48);
+        if (signup) remember.setVisibility(GONE);
         if (tv) remoteControl(remember);
         remember.setChecked(keep);
         remember.setText(" "+s(R.string.remember));
         TextView language=languageButton(false,() -> {
             toggleLanguage();
             if (music!=null) music.refreshLanguage();
-            login(host.getText().toString(),name.getText().toString(),new StringBuilder(password.getText()),remember.isChecked());
+            login(host.getText().toString(),name.getText().toString(),signup?"":new StringBuilder(password.getText()),remember.isChecked(),signup,sent);
             password.getText().clear();
+            confirm.getText().clear();
         });
         head.addView(language,new FrameLayout.LayoutParams(dp(85),dp(44),Gravity.END|Gravity.TOP));
         remember.setTextSize(14);
@@ -514,11 +532,21 @@ public final class MainActivity extends Activity {
         message.setVisibility(GONE);
         message.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         message.setPadding(0,0,0,dp(10));
-        TextView submit = put(column,line(s(R.string.sign_in),16,INK,true),FILL,54);
+        int action=signup?R.string.submit_signup:R.string.sign_in;
+        TextView submit = put(column,line(s(action),16,INK,true),FILL,54);
         center(submit);
         accent(submit,17);
         submit.setFocusable(true);
         if (tv) remoteControl(submit);
+        gap(column,10);
+        TextView toggle=put(column,button(s(signup?R.string.return_login:R.string.signup),() -> {
+            keyboardOff();
+            password.getText().clear();
+            confirm.getText().clear();
+            login(host.getText().toString(),name.getText().toString(),"",remember.isChecked(),!signup,false);
+        }),FILL,48);
+        if (signup) signupBack=toggle;
+        View[] controls={host,name,password,reveal,confirm,remember,submit,toggle,language};
         submit.setOnClickListener(v -> {
             if (!submit.isEnabled()) return;
             keyboardOff();
@@ -526,10 +554,26 @@ public final class MainActivity extends Activity {
             String secret = password.getText().toString();
             if (reveal.isSelected()) reveal.performClick();
             message.setVisibility(GONE);
-            for (View field:new View[]{host,name,password,reveal,remember,submit,language}) field.setEnabled(false);
+            if (signup && !secret.contentEquals(confirm.getText())) {
+                message.setText(s(R.string.request_mismatch));
+                message.setVisibility(VISIBLE);
+                confirm.requestFocus();
+                return;
+            }
+            for (View field:controls) field.setEnabled(false);
             submit.setText(s(R.string.connecting));
             requests.execute(() -> {
                 try {
+                    if (signup) {
+                        Library.register(base,user,secret);
+                        post(() -> {
+                            if (signupBack!=toggle || !scroll.isAttachedToWindow()) return;
+                            password.getText().clear();
+                            confirm.getText().clear();
+                            login(base,user,"",remember.isChecked(),false,true);
+                        });
+                        return;
+                    }
                     Library loggedIn = Library.login(base,user,secret);
                     post(() -> {
                         if (music == null) return;
@@ -542,15 +586,17 @@ public final class MainActivity extends Activity {
                     });
                 } catch (Exception ex) {
                     post(() -> {
+                        if (!scroll.isAttachedToWindow()) return;
                         message.setText(problem(ex));
                         message.setVisibility(VISIBLE);
-                        submit.setText(s(R.string.sign_in));
-                        for (View field:new View[]{host,name,password,reveal,remember,submit,language}) field.setEnabled(true);
+                        submit.setText(s(action));
+                        for (View field:controls) field.setEnabled(true);
+                        if (tv) submit.requestFocus();
                     });
                 }
             });
         });
-        password.setOnEditorActionListener((v,action,event) -> { submit.performClick(); return true; });
+        (signup?confirm:password).setOnEditorActionListener((v,id,event) -> { submit.performClick(); return true; });
         gap(column,16);
         TextView note = put(column,text("",13,DIM,false),FILL,WRAP);
         note.setLineSpacing(dp(3),1);
@@ -559,6 +605,18 @@ public final class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable value) { securityNote(note,value.toString()); }
         });
         securityNote(note,host.getText().toString());
+        if (tv) {
+            View[] order=signup?new View[]{language,host,name,password,confirm,submit,toggle}
+                               :new View[]{language,host,name,password,remember,submit,toggle};
+            for (View field:order) field.setId(View.generateViewId());
+            for (int i=1;i<order.length;i++) {
+                order[i-1].setNextFocusDownId(order[i].getId());
+                order[i].setNextFocusUpId(order[i-1].getId());
+            }
+            reveal.setNextFocusUpId(name.getId());
+            reveal.setNextFocusDownId(order[4].getId());
+            (address.trim().isEmpty()?host:account.trim().isEmpty()?name:password).requestFocus();
+        }
     }
     private void securityNote(TextView note,String address) {
         boolean http=address.trim().toLowerCase(Locale.ROOT).startsWith("http://");

@@ -33,6 +33,8 @@ class QueueTest(unittest.TestCase):
             c.execute(sql)
         worker.projected.setup(c)
         self.net = online.Online(c)
+        # These fixtures model the original two-source failover scenario.
+        self.net.fetch.lyric_sites=self.net.fetch.cover_sites=()
         self.addCleanup(self.net.pool.shutdown)
         with c:
             worker.put(c, remote_migrated=1, online_enabled=1)
@@ -146,6 +148,47 @@ class QueueTest(unittest.TestCase):
         with self.assertRaises(remote.Temporary):
             fetch.obj('test', url)
         self.assertEqual((len(fetch.cache), fetch.bytes), (0, 0))
+
+    def test_idle_second_slot_does_not_touch_the_same_track_or_write_out_of_order(self):
+        c=self.c
+        for key in ('one','two'):
+            self.job(key)
+            self.job(key,'cover')
+            with c:
+                m=dict(kind='audio',title='测试',artist='测试歌手',duration=167,form='单曲',
+                       lyric_revision='r',metadata_source='local')
+                c.execute('INSERT INTO files(id,stage,checked) VALUES(?,1,12)',(key,))
+                c.execute("INSERT INTO tracks(id,tab,meta,lyric_status) VALUES(?,'audio',?,'none')",
+                          (key,json.dumps(m)))
+                c.execute("INSERT INTO lyrics(id,doc) VALUES(?,'{}')",(key,))
+        def step(mem):
+            with c:worker.put(c,host_memory=mem,host_cpu=42,host_iowait=5,scan_pressure=1)
+            self.net.next=0
+            self.net.tick()
+        first,second=Future(),Future()
+        self.net.pool.submit=Mock(side_effect=[first,second])
+        step(89)
+        step(89)
+        self.assertEqual(self.net.pool.submit.call_count,1)
+        step(82)
+        self.assertEqual(self.net.job[0],'one')
+        self.assertEqual(self.net.extra[1][0],'two')
+        self.assertEqual(self.net.pool.submit.call_count,2)
+        second.set_result(None)
+        step(89)
+        self.assertIs(self.net.future,first)
+        self.assertEqual(list(c.execute("SELECT id FROM xb_remote WHERE status='missing'"))[0][0],'two')
+        self.assertEqual(c.execute("SELECT count(*) FROM xb_remote WHERE status='pending'").fetchone()[0],3)
+
+    def test_extra_routes_stay_available_during_provider_cooldowns(self):
+        f=self.net.fetch
+        f.cover_sites=f.lyric_sites=('酷狗','酷我')
+        for s in ('LRCLIB','网易云','MusicBrainz','酷我'):f.cooldown[s]=time.monotonic()+60
+        self.assertEqual(f.blocked(),set())
+        f.cooldown['酷狗封面']=time.monotonic()+60
+        self.assertEqual(f.blocked(),{'cover'})
+        f.cooldown['酷狗']=time.monotonic()+60
+        self.assertEqual(f.blocked(),{'cover','lyrics'})
 
     def test_local_snapshot_replaced_during_request(self):
         self.job('k')
