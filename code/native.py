@@ -21,9 +21,11 @@ import secrets
 import time
 import unicodedata
 from bisect import bisect_right
-from artist_identity import artist_label, for_listener
+from opencc import OpenCC
+from artist_identity import artist_label, for_listener, simplified
 import listen_order
 
+_TRADITIONAL = OpenCC('s2t')
 _TTL = 6*3600
 _VIDEO_PREFIX = '56696430'  # Android expects exactly 32 hexadecimal digits.
 _ID = re.compile('[0-9a-f]{24}')
@@ -143,9 +145,57 @@ def _projected(db):
         WHERE type='table' AND name IN ('xb_song','xb_credits')""").fetchone()[0] == 2
 
 
+def _song_matches(db,query):
+    """Search only listener titles and credits on the compact AV index."""
+    term=_norm(query)
+    simple=simplified(term)
+    titles=tuple(dict.fromkeys((term,simple,_TRADITIONAL.convert(simple))))
+    credit=_norm(artist_label(term))
+    # Normalize the query once. SQLite can search Han text directly and fold
+    # ASCII in C. Only punctuation, whitespace and other scripts need NFKC.
+    if re.fullmatch(r'[0-9\u3400-\u9fff]+',term):
+        title,artist='s.title','s.artist'
+    elif re.fullmatch(r'[a-z0-9\u3400-\u9fff]+',term):
+        title,artist='lower(s.title)','lower(s.artist)'
+    else:
+        db.create_function('xb_audio_norm',1,lambda text:_norm(text or ''),deterministic=True)
+        title,artist='xb_audio_norm(s.title)','xb_audio_norm(s.artist)'
+    clauses=[f'instr({title},?)>0' for _ in titles]
+    args=list(titles)
+    if credit:
+        clauses.append(f'instr({artist},?)>0')
+        args.append(credit)
+
+    def rank(text):
+        shown=_norm(listen_order.display_title(text) or '')
+        if shown in titles:return 0
+        return 1 if any(t in shown for t in titles) else 2
+    db.create_function('xb_audio_rank',1,rank,deterministic=True)
+    index=''
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='xb_av_identity'").fetchone():
+        index=' INDEXED BY xb_av_identity'
+    # Keep the tie-breaker on the index too. Resolve actual IDs only for the
+    # requested batches, in this same read transaction.
+    sql="SELECT s.rowid FROM xb_song s"+index+" WHERE s.tab='audio' AND ("+' OR '.join(clauses)+')'
+    return db.execute(sql+' ORDER BY xb_audio_rank(s.title),s.title COLLATE NOCASE,s.rowid',args)
+
+
 def _iter_rows(db,tab,start,count,query='',artist='',genre='',random=False,match=None,
                studio=False,favorite_user=None,mv_lang=""):
     indexed = studio and _projected(db)
+    filters,params='',[]
+    if artist:
+        member_table='xb_artist_members' if indexed and db.execute("SELECT 1 FROM sqlite_master WHERE name='xb_artist_members'").fetchone() else 'artists'
+        filters+=f' AND EXISTS (SELECT 1 FROM {member_table} a WHERE a.id=t.id AND a.name=?)'
+        params.append(artist_label(artist) if member_table=='xb_artist_members' else artist)
+    if genre:
+        expr = _INDEX_GENRE if indexed else (_STUDIO_GENRE if studio else _GENRE)
+        filters+=' AND '+expr+'=?'
+        params.append(genre)
+    if indexed and tab=='audio' and query!='""' and _norm(query) and not (random or match or favorite_user is not None):
+        ordered=_song_matches(db,query)
+        yield from _ordered_items(db,tab,ordered,start,count,filters,params)
+        return
     sql,args=_BASE,[tab]
     if indexed:
         sql="""SELECT t.id,t.tab,t.meta,t.cover_key,f.size FROM xb_song s
@@ -159,14 +209,8 @@ def _iter_rows(db,tab,start,count,query='',artist='',genre='',random=False,match
         else:
             sql+=' AND instr(t.search,?)>0'
             args.append(_norm(query))
-    if artist:
-        member_table='xb_artist_members' if indexed and db.execute("SELECT 1 FROM sqlite_master WHERE name='xb_artist_members'").fetchone() else 'artists'
-        sql+=f' AND EXISTS (SELECT 1 FROM {member_table} a WHERE a.id=t.id AND a.name=?)'
-        args.append(artist_label(artist) if member_table=='xb_artist_members' else artist)
-    if genre:
-        expr = _INDEX_GENRE if indexed else (_STUDIO_GENRE if studio else _GENRE)
-        sql+=' AND '+expr+'=?'
-        args.append(genre)
+    sql+=filters
+    args.extend(params)
     if favorite_user is not None:
         sql+=' AND EXISTS (SELECT 1 FROM favorites fav WHERE fav.user=? AND fav.id=t.id)'
         args.append(favorite_user)
@@ -194,14 +238,14 @@ def _rows(*args, **kwargs):
     return list(_iter_rows(*args, **kwargs))
 
 
-def _projected_batch(db,tab,keys):
+def _projected_batch(db,tab,keys,filters='',params=()):
     """Resolve a bounded set of projection rowids in the caller's read snapshot."""
     sql="""SELECT s.rowid AS pos,t.id,t.tab,t.meta,t.cover_key,f.size
            FROM xb_song s NOT INDEXED
            CROSS JOIN tracks t ON t.id=s.id AND t.tab=s.tab
            CROSS JOIN files f ON f.id=t.id AND f.stage=1 AND f.kind=t.tab
            WHERE s.tab=? AND s.rowid IN ("""+','.join('?' for _ in keys)+')'
-    found={r['pos']:r for r in db.execute(sql,(tab,*keys))}
+    found={r['pos']:r for r in db.execute(sql+filters,(tab,*keys,*params))}
     # SQLite returns rowid order. Restore the requested order before LIMIT.
     return [found[k] for k in keys if k in found]
 
@@ -256,19 +300,20 @@ def _video_page(db,start,count,lang):
     if lang:sql+=' AND mv_lang(s.id)=?'
     sql+=' ORDER BY mv_sort(s.id),s.artist COLLATE NOCASE,s.rowid'
     ordered=db.execute(sql,(lang,) if lang else ())
-    page=[]
+    return list(_ordered_items(db,'video',ordered,start,count))
+
+
+def _ordered_items(db,tab,ordered,start,count,filters='',params=()):
+    """Filter carriers before paging and validate metadata after paging."""
     while keys:=[r[0] for r in ordered.fetchmany(max(48,count))]:
-        for row in _projected_batch(db,'video',keys):
-            # As in _iter_rows: carrier eligibility precedes OFFSET/LIMIT,
-            # while final metadata validation follows it.
+        for row in _projected_batch(db,tab,keys,filters,params):
             if start:
                 start-=1
                 continue
             item=_item(row,True)
-            if item:page.append(item)
+            if item:yield item
             count-=1
-            if not count:return page
-    return page
+            if not count:return
 
 
 def _directory(db,query,initial,start,count,kind,sort):

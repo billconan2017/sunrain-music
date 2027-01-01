@@ -66,6 +66,67 @@ class NativeFastTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(native._video_page(self.db,start,count,lang),
                     native._rows(self.db,'video',start,count,studio=True,mv_lang=lang))
 
+    def test_song_search_covers_titles_and_credits_without_matching_the_album(self):
+        db=self.db
+        with db:
+            db.execute('CREATE INDEX xb_av_identity ON xb_song(tab,title,artist)')
+            db.execute('CREATE INDEX xb_native_title ON xb_song(tab,title COLLATE NOCASE,id)')
+            for n,(name,title) in enumerate([
+                    ('宋冬野','斑马，斑马'),('宋冬野','安和桥'),('甲','安和橋'),
+                    ('乙','01.安和桥'),('丙','A安和桥 (Live)'),('安和桥乐队','A曲')],10):
+                self.case.add(n,name,title=title)
+            db.execute("""UPDATE tracks SET search='斑马，斑马 宋冬野 安和桥北',
+                          meta=json_set(meta,'$.album','安和桥北') WHERE id=?""",(f'{10:024x}',))
+            db.execute("UPDATE xb_song SET album='安和桥北',search='安和桥北' WHERE id=?",(f'{10:024x}',))
+            self.case.add(16,'甲','video',title='安和桥')
+            self.case.add(17,'甲','review',title='安和桥')
+        def search(term):
+            return [int(t['id'],16) for t in native._song_page(db,0,60,query=term,studio=True)]
+        changes=db.total_changes
+        trace=[]
+        db.set_trace_callback(trace.append)
+        try:
+            found=search('安和桥')
+        finally:
+            db.set_trace_callback(None)
+        self.assertCountEqual(found[:3],[11,12,13])
+        self.assertEqual(found[3:],[14,15])
+        self.assertEqual(search('安和橋'),found)
+        self.assertEqual(search('安和桥北'),[])
+        self.assertEqual(search('斑马，斑马'),[10])
+        self.assertEqual(search('LiVe'),[14])
+        self.assertEqual(search('陳奕迅'),search('陈奕迅'))
+        self.assertEqual(len(search('陳奕迅')),4)
+        self.assertEqual(db.total_changes,changes)
+        probe=next(sql for sql in trace if 'xb_audio_rank(' in sql)
+        plan=[r[3] for r in db.execute('EXPLAIN QUERY PLAN '+probe)]
+        self.assertTrue(any('COVERING INDEX xb_av_identity' in p for p in plan),plan)
+        self.assertFalse(any('t.search' in sql for sql in trace))
+        self.assertTrue(any('s.rowid IN' in sql for sql in trace))
+        db.execute('DROP INDEX xb_av_identity')
+        self.assertEqual(search('安和桥'),found)
+
+    def test_song_search_filters_carriers_and_credits_before_paginating(self):
+        db=self.db
+        with db:
+            db.execute('CREATE INDEX xb_av_identity ON xb_song(tab,title,artist)')
+            for n in range(20,140):
+                self.case.add(n,'陳奕迅' if n%2 else '王菲',title=f'测试{n:03d}')
+            db.execute('UPDATE files SET stage=0 WHERE id=?',(f'{23:024x}',))
+            db.execute("UPDATE files SET kind='video' WHERE id=?",(f'{25:024x}',))
+            db.execute("UPDATE xb_song SET genre='摇滚' WHERE id=?",(f'{27:024x}',))
+            db.execute("UPDATE tracks SET meta=json_set(meta,'$.review',json('true')) WHERE id=?",
+                       (f'{29:024x}',))
+        def page(start,count,genre='单曲'):
+            return [int(t['id'],16) for t in native._song_page(
+                db,start,count,'测试',artist='陈奕迅',genre=genre,studio=True)]
+        self.assertEqual(page(0,2),[21])  # The metadata check rejects 29 after LIMIT.
+        self.assertEqual(page(2,3),[31,33,35])
+        self.assertEqual(page(0,5,'摇滚'),[27])
+        self.assertEqual(page(0,80),[21,*range(31,140,2)])
+        self.assertEqual(page(50,8),list(range(127,140,2)))
+        self.assertEqual(page(99,1),[])
+
     def make_app(self):
         uri=f'file:fixture-{id(self)}?mode=memory&cache=shared'
         self.writer=sqlite3.connect(uri,uri=True)
@@ -92,16 +153,34 @@ class NativeFastTests(unittest.IsolatedAsyncioTestCase):
         return json.loads((await self.handler['/auth/login'](req)).body)
 
     async def call(self,route,session,**params):
-        rest=route=='getRandomSongs'
+        rest=route in ('getRandomSongs','search3')
         if rest:
             params.update(u=session['username'],t=session['subsonicToken'],s=session['subsonicSalt'])
         req=SimpleNamespace(remote='::1',query=MultiDict(params),method='GET',
             headers=MultiDict({'X-ND-Authorization':'Bearer '+session['token']}),
             match_info={'method':route})
-        path='/rest/{method}.view' if rest else '/studio/api/'+route
+        path='/rest/{method}.view' if rest else '/api/song' if route=='song' else '/studio/api/'+route
         res=await self.handler[path](req)
         self.assertEqual(res.headers['Cache-Control'],'private, no-store')
         return json.loads(res.body)
+
+    async def test_song_and_search3_use_the_same_order_and_private_favorites(self):
+        with self.db:
+            self.db.execute('CREATE INDEX xb_av_identity ON xb_song(tab,title,artist)')
+            self.case.add(18,'王菲',title='A晴天')
+            key=self.case.add(19,'周杰伦',title='晴天')
+            self.db.execute('INSERT INTO favorites VALUES(?,?)',('listener',key))
+        self.make_app()
+        for user in ('listener','other'):
+            session=await self.login(user)
+            first=await self.call('song',session,title='晴天',_start='0',_end='1')
+            result=await self.call('search3',session,query='晴天',songOffset='0',songCount='1')
+            self.assertEqual(first,result['subsonic-response']['searchResult3']['song'])
+            self.assertEqual([t['id'] for t in first],[key])
+            self.assertEqual(first[0]['starred'],user=='listener')
+            second=await self.call('song',session,title='晴天',_start='1',_end='2')
+            self.assertEqual([t['title'] for t in second],['A晴天'])
+            self.assertEqual(await self.call('song',session,title='""'),await self.call('song',session))
 
     async def test_windows_paginate_invalidate_and_require_current_credentials(self):
         uri=self.make_app()
