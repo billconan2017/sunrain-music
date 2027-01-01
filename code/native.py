@@ -22,6 +22,7 @@ import time
 import unicodedata
 from bisect import bisect_right
 from artist_identity import artist_label, for_listener
+import listen_order
 
 _TTL = 6*3600
 _VIDEO_PREFIX = '56696430'  # Android expects exactly 32 hexadecimal digits.
@@ -105,7 +106,7 @@ class _Sessions:
 def _item(row,studio=False):
     meta=json.loads(row['meta'])
     if studio:
-        meta=for_listener(meta)
+        meta=listen_order.display(for_listener(meta))
     if (meta.get('review') is not False or meta.get('kind')!=row['tab']
             or meta.get('id')!=row['id'] or not _ID.fullmatch(row['id'])):
         return None
@@ -203,6 +204,14 @@ def _projected_batch(db,tab,keys):
     found={r['pos']:r for r in db.execute(sql,(tab,*keys))}
     # SQLite returns rowid order. Restore the requested order before LIMIT.
     return [found[k] for k in keys if k in found]
+
+
+def _song_page(db,start,count,query='',artist='',genre='',studio=False):
+    if not studio or query not in ('','""') or artist or genre or not _projected(db):
+        return _rows(db,'audio',start,count,query,artist,genre,studio=studio)
+    keys=listen_order.home_positions(db,start,count)
+    if not keys:return []
+    return [item for row in _projected_batch(db,'audio',keys) if (item:=_item(row,True))]
 
 
 def _random_songs(db,count,studio):
@@ -529,10 +538,10 @@ def attach(app,db,verify,send_stream,roles=None,writer=None):
         return rows
 
     async def songs(req):
-        user,_=auth(req)
+        user,valid=auth(req)
         start,count,query=page(req)
-        rows=_rows(db,'audio',start,count,query,
-                   value(req,'sunrainArtist'),value(req,'sunrainGenre'),studio=editable)
+        rows=await run_read(valid,_song_page,start,count,query,
+                            value(req,'sunrainArtist'),value(req,'sunrainGenre'),studio=editable)
         return response(with_stars(user,rows))
 
     async def artists(req):
@@ -636,7 +645,7 @@ def attach(app,db,verify,send_stream,roles=None,writer=None):
         if method=='search3':
             start=number(req,'songOffset',0)
             count=number(req,'songCount',60,1,300)
-            rows=_rows(db,'audio',start,count,value(req,'query'),studio=editable)
+            rows=await run_read(valid,_song_page,start,count,value(req,'query'),studio=editable)
             return result(searchResult3=dict(song=with_stars(user,rows)))
         if method=='getRandomSongs':
             rows=await run_read(valid,_random_songs,number(req,'size',60,1,300),editable)

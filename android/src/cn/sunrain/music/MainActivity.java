@@ -37,6 +37,7 @@ public final class MainActivity extends Activity {
     private final Set<String> itemIds=new HashSet<>();
     private Library.BrowseRequest browseRequest;
     private boolean flinging;
+    private long coversDue;
     private Item displayedSong;
     private final LruCache<String,Bitmap> cache = new LruCache<String,Bitmap>(8*1024*1024) {
         @Override protected int sizeOf(String key,Bitmap value) { return value.getByteCount(); }
@@ -45,6 +46,8 @@ public final class MainActivity extends Activity {
     private PlaybackService music;
     private boolean tv;
     private final TvPolicy playback=new TvPolicy();
+    private final TvPolicy.Horizontal horizontal=new TvPolicy.Horizontal();
+    private boolean enterPage;
     private volatile Library api;
     private boolean bound, opened, lyricMode, dragging, active;
     private int pageId, nextOffset;
@@ -204,6 +207,7 @@ public final class MainActivity extends Activity {
     @Override public void onStop() {
         active = false;
         ui.removeCallbacks(loadCovers);
+        coversDue=0;
         if (tv && !isChangingConfigurations()) leaveTelevision();
         ui.removeCallbacks(clock);
         super.onStop();
@@ -211,6 +215,7 @@ public final class MainActivity extends Activity {
     // Opening a dialog, the soft keyboard or a video isn't leaving the Activity.
     // End on a real exit/stop; leave the phone and automotive session alone.
     private void leaveTelevision() {
+        enterPage=false;
         playback.cancel();
         resumeTicket++;
         resuming=false;
@@ -238,6 +243,19 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     @Override public void onBackPressed() { back(); }
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        // A full lap can land on the original tab. Don't let an old reply
+        // take focus just because that tab happens to be focused again.
+        if (tv && event.getAction()==KeyEvent.ACTION_DOWN) {
+            int code=event.getKeyCode();
+            if (code==KeyEvent.KEYCODE_DPAD_LEFT || code==KeyEvent.KEYCODE_DPAD_RIGHT ||
+                    code==KeyEvent.KEYCODE_DPAD_UP || code==KeyEvent.KEYCODE_DPAD_DOWN) {
+                enterPage=false;
+                if (section==Section.RANDOM && loading) playback.cancel();
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
     @Override public boolean onKeyDown(int code,KeyEvent key) {
         if (tv && code==KeyEvent.KEYCODE_MENU && api!=null && music!=null && !opened && menuButton!=null) {
             if (key.getRepeatCount()==0) menu(menuButton);
@@ -796,11 +814,12 @@ public final class MainActivity extends Activity {
         brand.setSingleLine(true);
         brand.setEllipsize(android.text.TextUtils.TruncateAt.END);
         brand.setAutoSizeTextTypeUniformWithConfiguration(14,22,1,android.util.TypedValue.COMPLEX_UNIT_SP);
-        orderLabel=compact || tv?null:put(identity,line(s(R.string.by_title),12,DIM,false),FILL,WRAP);
+        orderLabel=compact?null:put(identity,line("",12,DIM,false),FILL,WRAP);
         remoteHint=tv && screenWidth>=940?put(header,line("",13,DIM,false),Words.english()?246:227,FILL):null;
         LinearLayout bar=box(true);
         if (broad) put(header,bar,0,48,1);
-        put(header,languageButton(true,this::switchLibraryLanguage),48,48);
+        if (tv) makePlayButton(header,48);
+        View language=put(header,languageButton(true,this::switchLibraryLanguage),48,48);
         showStudio=false;
         if (server.nativeAccess()) requests.execute(() -> {
             try {
@@ -839,12 +858,20 @@ public final class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable value) {
                 clearSearch.setVisibility(value.length()==0?GONE:VISIBLE);
                 ui.removeCallbacks(typeAhead);
-                if (search.hasFocus()) ui.postDelayed(typeAhead,420);
+                if (!tv && search.hasFocus()) ui.postDelayed(typeAhead,420);
             }
         });
         ImageButton searchButton=put(bar,icon(R.drawable.search,s(R.string.search),this::search),48,FILL);
         searchButton.setColorFilter(MINT);
         pad(searchButton,12,12);
+        if (tv) {
+            Runnable toTab=() -> currentTab().requestFocus();
+            if (broad) loop(null,toTab,genreButton,initialButton,search,clearSearch,searchButton,playList,language,settings);
+            else {
+                loop(null,null,playList,language,settings);
+                loop(null,toTab,genreButton,initialButton,search,clearSearch,searchButton);
+            }
+        }
         gap(home,compact?4:tv?8:14);
         LinearLayout actions=put(home,box(true),FILL,broad && !tv?54:48);
         tabs=put(actions,box(true),0,FILL,1);
@@ -864,14 +891,13 @@ public final class MainActivity extends Activity {
             }),0,FILL,1);
             pad(switcher,1,0);
             switcher.setContentDescription(titles[i]);
-            if (tv) switcher.setOnKeyListener(this::tabKey);
             switcher.setAutoSizeTextTypeUniformWithConfiguration(11,broad?18:16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         }
-        put(actions,new Space(this),9,1);
-        int size=broad && !tv?54:48;
-        playList=put(actions,icon(R.drawable.play,s(R.string.play_list),() -> playAt(0)),size,size);
-        accent(playList,size/2);
-        playList.setColorFilter(INK);
+        if (tv) loopRow(tabs,null,this::belowTabs);
+        else {
+            put(actions,new Space(this),9,1);
+            makePlayButton(actions,broad?54:48);
+        }
         gap(home,compact?3:8);
         directoryBar=put(home,box(true),FILL,broad?54:48);
         directoryBar.setBaselineAligned(false);
@@ -910,20 +936,32 @@ public final class MainActivity extends Activity {
         list.addFooterView(footerRow,null,true);
         rows = new Rows();
         list.setAdapter(rows);
-        if (tv) setupRemote(footerRow);
+        if (tv) {
+            setupRemote(footerRow);
+            loop(() -> currentTab().requestFocus(),this::focusSongs,artistChip);
+            loop(this::aboveSongs,this::focusBottom,hint);
+        }
         list.setOnScrollListener(new AbsListView.OnScrollListener() {
+            private boolean pageQueued;
             @Override public void onScrollStateChanged(AbsListView view,int state) {
                 if (view!=list) return;
                 flinging=state==SCROLL_STATE_FLING;
                 scheduleCovers();
             }
             @Override public void onScroll(AbsListView view,int first,int visible,int total) {
-                if (view==list) scheduleCovers();
-                if (view==list && first>0 && first+visible>=total-4 && hasMore && !loading && pageFailure==null)
+                if (view!=list) return;
+                scheduleCovers();
+                // Leave one more screen of headroom for a held D-pad key.
+                int trigger=TvPolicy.prefetchAt(items.size(),visible,tv);
+                if (!pageQueued && first>0 && first+visible-1>=trigger && hasMore && !loading && pageFailure==null) {
+                    pageQueued=true;
+                    int ticket=pageId;
                     ui.post(() -> {
-                        if (view==list && !loading && hasMore && pageFailure==null && active &&
-                                list.getLastVisiblePosition()>=items.size()-4) load(true);
+                        pageQueued=false;
+                        if (view==list && ticket==pageId && !loading && hasMore && pageFailure==null && active &&
+                                list.getLastVisiblePosition()>=trigger) load(true);
                     });
+                }
             }
         });
         resumeCard=put(home,button("",this::resumeSaved),FILL,58);
@@ -940,12 +978,18 @@ public final class MainActivity extends Activity {
         refresh();
         expand(opened && music.current!=null);
     }
+    private void makePlayButton(LinearLayout parent,int size) {
+        playList=put(parent,icon(R.drawable.play,s(R.string.play_list),() -> playAt(0)),size,size);
+        accent(playList,size/2);
+        playList.setColorFilter(INK);
+    }
     private View currentTab() {
         return tabs.getChildAt((artistId.isEmpty()?section:Section.ARTISTS).ordinal());
     }
     private void focusSongs() {
         if (opened || api==null || list==null || !tv) return;
         if (items.isEmpty()) {
+            enterPage=loading;
             (hint.isShown() && hint.isEnabled()?hint:currentTab()).requestFocus();
             return;
         }
@@ -953,14 +997,48 @@ public final class MainActivity extends Activity {
         if (list.getSelectedItemPosition()==AdapterView.INVALID_POSITION)
             list.setSelection(Math.max(0,Math.min(items.size()-1,list.getFirstVisiblePosition())));
     }
-    private boolean tabKey(View tab,int code,KeyEvent key) {
-        if (code!=KeyEvent.KEYCODE_DPAD_DOWN) return false;
-        if (key.getAction()==KeyEvent.ACTION_DOWN) {
-            if (directoryBar.isShown()) directoryBar.getChildAt(section==Section.ARTISTS?groupIndex:mvIndex).requestFocus();
-            else if (artistChip.isShown()) artistChip.requestFocus();
-            else focusSongs();
+    private void belowTabs() {
+        if (directoryBar.isShown() || artistChip.isShown()) aboveSongs();
+        else focusSongs();
+    }
+    private void aboveSongs() {
+        if (directoryBar.isShown()) directoryBar.getChildAt(section==Section.ARTISTS?groupIndex:mvIndex).requestFocus();
+        else if (artistChip.isShown()) artistChip.requestFocus();
+        else currentTab().requestFocus();
+    }
+    private boolean focusBottom() {
+        return (mini.isShown() && miniOpen.requestFocus()) ||
+                (resumeCard.isShown() && resumeCard.isEnabled() && resumeCard.requestFocus());
+    }
+    private void loopRow(LinearLayout row,Runnable up,Runnable down) {
+        View[] controls=new View[row.getChildCount()];
+        for (int i=0;i<controls.length;i++) controls[i]=row.getChildAt(i);
+        loop(up,down,controls);
+    }
+    private void loop(Runnable up,Runnable down,View... controls) {
+        java.util.function.IntPredicate available=i -> controls[i].isShown() &&
+                controls[i].isEnabled() && controls[i].isFocusable();
+        for (int i=0;i<controls.length;i++) {
+            final int index=i;
+            controls[i].setOnKeyListener((v,code,key) -> {
+                boolean pressed=key.getAction()==KeyEvent.ACTION_DOWN;
+                if (code==KeyEvent.KEYCODE_DPAD_LEFT || code==KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    int step=code==KeyEvent.KEYCODE_DPAD_LEFT?-1:1;
+                    // Let the editor move the caret up to either edge.
+                    if (v==search && (step<0?search.getSelectionStart()>0:search.getSelectionEnd()<search.length()))
+                        return false;
+                    if (horizontal.move(step,pressed,key.getRepeatCount(),key.getEventTime())) {
+                        int next=TvPolicy.next(index,controls.length,step,available);
+                        if (next!=index) controls[next].requestFocus();
+                    }
+                    return true;
+                }
+                Runnable action=code==KeyEvent.KEYCODE_DPAD_UP?up:code==KeyEvent.KEYCODE_DPAD_DOWN?down:null;
+                if (action==null) return false;
+                if (pressed) action.run();
+                return true;
+            });
         }
-        return true;
     }
     private void setAction(Row row) {
         if (actionRow!=null) actionRow.heart.setActivated(false);
@@ -1018,30 +1096,26 @@ public final class MainActivity extends Activity {
                     }
                     return true;
                 }
+                if (down) pressed=null;
+                if (code==KeyEvent.KEYCODE_DPAD_LEFT || code==KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    int step=code==KeyEvent.KEYCODE_DPAD_LEFT?-1:1;
+                    if (!horizontal.move(step,down,key.getRepeatCount(),key.getEventTime())) return true;
+                    if (actionRow!=null) setAction(null);
+                    else if (step<0) currentTab().requestFocus();
+                    else if (row instanceof Row && ((Row)row).boundItem.kind==Section.TRACKS) {
+                        if (((Row)row).heart.isEnabled()) setAction((Row)row);
+                    } else if (!focusBottom()) currentTab().requestFocus();
+                    return true;
+                }
                 if (!down) return false;
-                pressed=null;
-                if (code==KeyEvent.KEYCODE_DPAD_LEFT) {
-                    if (actionRow!=null) setAction(null); else currentTab().requestFocus();
-                    return true;
-                }
-                if (code==KeyEvent.KEYCODE_DPAD_RIGHT) {
-                    if (key.getRepeatCount()>0) return true;
-                    if (actionRow==null && row instanceof Row && ((Row)row).boundItem.kind==Section.TRACKS)
-                        setAction((Row)row);
-                    else if (mini.isShown()) miniOpen.requestFocus();
-                    else if (resumeCard.isShown()) resumeCard.requestFocus();
-                    return true;
-                }
+                if (code==KeyEvent.KEYCODE_DPAD_DOWN && actionRow!=null && focusBottom()) return true;
                 if (code==KeyEvent.KEYCODE_DPAD_UP || code==KeyEvent.KEYCODE_DPAD_DOWN) setAction(null);
                 if (code==KeyEvent.KEYCODE_DPAD_UP && n<=0) {
-                    if (artistChip.isShown()) artistChip.requestFocus();
-                    else if (directoryBar.isShown()) directoryBar.getChildAt(section==Section.ARTISTS?groupIndex:mvIndex).requestFocus();
-                    else currentTab().requestFocus();
+                    aboveSongs();
                     return true;
                 }
                 if (code==KeyEvent.KEYCODE_DPAD_DOWN && n>=items.size()-1 && !footer.isEnabled()) {
-                    if (!loading && mini.isShown()) miniOpen.requestFocus();
-                    else if (!loading && resumeCard.isShown()) resumeCard.requestFocus();
+                    if (!loading) focusBottom();
                     return true;
                 }
                 // Let ListView handle repeat acceleration and normal vertical scrolling.
@@ -1076,6 +1150,7 @@ public final class MainActivity extends Activity {
             order.setCompoundDrawablesRelative(null,null,glyph(R.drawable.down,MINT,14),null);
             pad(order,3,0);
         }
+        if (tv) loopRow(directoryBar,() -> currentTab().requestFocus(),this::focusSongs);
     }
     private void chooseOrder() {
         keyboardOff();
@@ -1110,6 +1185,7 @@ public final class MainActivity extends Activity {
             if (artistInitial.equals(letter)) { accent(option,16); option.setTextColor(INK); }
             else paint(option,Color.TRANSPARENT,16);
         }
+        if (tv) for (int i=0;i<panel.getChildCount();i++) loopRow((LinearLayout)panel.getChildAt(i),null,null);
         popup.show();
     }
     private void updateGenre() {
@@ -1218,7 +1294,9 @@ public final class MainActivity extends Activity {
         artistChip.setText(artistName+"   ·   "+s(R.string.artists));
         search.setHint(s(tab==Section.ARTISTS?R.string.find_artist:tab==Section.VIDEOS?R.string.find_video:R.string.search_hint));
         if (orderLabel!=null) orderLabel.setText(s(tab==Section.RANDOM?R.string.shuffle:
-                tab==Section.ARTISTS?R.string.artists:tab==Section.VIDEOS?R.string.video_title:R.string.by_title));
+                tab==Section.ARTISTS?R.string.artists:tab==Section.VIDEOS?R.string.video_title:
+                tab==Section.FAVORITES?R.string.favorites:!query.isEmpty()?R.string.search:
+                !genreId.isEmpty()?R.string.genres:!artistId.isEmpty()?R.string.songs:R.string.classics_first));
         for (int i=0;i<tabs.getChildCount();i++) {
             TextView t=(TextView)tabs.getChildAt(i);
             boolean checked=i==(artistId.isEmpty()?tab:Section.ARTISTS).ordinal();
@@ -1256,8 +1334,6 @@ public final class MainActivity extends Activity {
         list.setVisibility(empty?GONE:VISIBLE);
         hint.setVisibility(empty?VISIBLE:GONE);
         if (empty) {
-            if (tv && !loading && pageFailure!=null && getCurrentFocus()==currentTab())
-                hint.post(() -> { if (!loading && api!=null && hint.isShown() && getCurrentFocus()==currentTab()) hint.requestFocus(); });
             hint.setEnabled(!loading);
             if (loading) hint.setText(s(R.string.loading_library));
             else if (needsAuth()) hint.setText(s(R.string.renew_prompt)+"\n"+s(R.string.renew));
@@ -1284,6 +1360,7 @@ public final class MainActivity extends Activity {
         if (!more) {
             itemIds.clear();
             setAction(null);
+            enterPage=tv && !opened && getCurrentFocus()==currentTab();
         }
         int ticket=++pageId, start=more?nextOffset:0, previousSize=items.size();
         int playTicket=playback.ticket();
@@ -1306,7 +1383,7 @@ public final class MainActivity extends Activity {
                     hasMore=tab!=Section.RANDOM && tab!=Section.FAVORITES && batch.size()==Library.PAGE && items.size()>previousSize;
                     renderPage();
                     if (!more) list.setSelection(0);
-                    if (tv && !more && !opened && getCurrentFocus()==currentTab()) focusSongs();
+                    if (!more && enterPage && active && !opened && getCurrentFocus()==currentTab()) focusSongs();
                     if (autoPlay && playback.allow(playTicket,active) && !items.isEmpty()) playAt(0);
                 });
             } catch(Exception e) {
@@ -1321,6 +1398,7 @@ public final class MainActivity extends Activity {
                     pageFailure=e;
                     if (needsAuth()) items.clear();
                     renderPage();
+                    if (!more && enterPage && active && !opened && getCurrentFocus()==currentTab()) focusSongs();
                 });
             }
         });
@@ -1530,12 +1608,21 @@ public final class MainActivity extends Activity {
         if (!item.art.isEmpty()) scheduleCovers();
     }
     private void scheduleCovers() {
-        ui.removeCallbacks(loadCovers);
-        if (active && !opened && !flinging && list!=null) ui.postDelayed(loadCovers,tv?75:35);
+        if (!active || opened || flinging || list==null) return;
+        // Scroll and row binding can both fire many times per frame. Share one
+        // timer, moving its deadline without repeatedly walking the UI queue.
+        boolean pending=coversDue!=0;
+        coversDue=SystemClock.uptimeMillis()+(tv?125:35);
+        if (!pending) ui.postAtTime(loadCovers,coversDue);
     }
     // No per-row executor backlog. A rapid scroll only fetches the final viewport.
     private final Runnable loadCovers=this::loadVisibleCovers;
     private void loadVisibleCovers() {
+        if (SystemClock.uptimeMillis()<coversDue) {
+            ui.postAtTime(loadCovers,coversDue);
+            return;
+        }
+        coversDue=0;
         Library server=api;
         if (server==null || !active || opened || flinging || list==null || !list.isShown()) return;
         for (int i=0;i<list.getChildCount();i++) {
@@ -1608,13 +1695,8 @@ public final class MainActivity extends Activity {
         miniProgress.setProgressTintList(ColorStateList.valueOf(MINT));
         miniProgress.setProgressBackgroundTintList(ColorStateList.valueOf(0x30000000));
         if (tv) {
-            View.OnKeyListener up=(v,key,e) -> {
-                if (key!=KeyEvent.KEYCODE_DPAD_UP) return false;
-                if (e.getAction()==KeyEvent.ACTION_DOWN) focusSongs();
-                return true;
-            };
-            for (int i=0;i<row.getChildCount();i++) row.getChildAt(i).setOnKeyListener(up);
-            resumeCard.setOnKeyListener(up);
+            loopRow(row,this::focusSongs,null);
+            loop(this::focusSongs,null,resumeCard);
         }
     }
     private void makePlayer() {
@@ -1628,7 +1710,7 @@ public final class MainActivity extends Activity {
         player.setPadding(dp(edge),dp(tv?height/38:small?0:6),dp(edge),dp(tv?height/38:small?4:16));
         root.addView(player);
         LinearLayout top=put(player,box(true),FILL,small?48:58);
-        put(top,icon(R.drawable.down,s(R.string.collapse),() -> expand(false)),48,48);
+        View collapse=put(top,icon(R.drawable.down,s(R.string.collapse),() -> expand(false)),48,48);
         LinearLayout title=put(top,box(true),0,FILL,1);
         title.setGravity(Gravity.CENTER);
         queue=put(title,button("",this::openQueue),WRAP,48);
@@ -1643,6 +1725,7 @@ public final class MainActivity extends Activity {
         videoButton.setVisibility(width>=370?VISIBLE:GONE);
         ImageButton more=put(top,icon(R.drawable.more,s(R.string.more_options),() -> {}),48,48);
         more.setOnClickListener(this::playerMenu);
+        if (tv) loop(null,null,collapse,queue,videoButton,more);
 
         LinearLayout stage=put(player,box(true),FILL,0,1);
         stage.setBaselineAligned(false);
@@ -1684,7 +1767,10 @@ public final class MainActivity extends Activity {
             int ms=lyricText.seekTime(offset,lyricDelay);
             if (ms>=0) music.seek(ms);
         }),FILL,0,1);
-        if (tv) remoteControl(lyrics);
+        if (tv) {
+            remoteControl(lyrics);
+            if (splitPlayer) loop(null,null,bigArt,previewList,lyrics);
+        }
         makeTimingTools();
         // On wide screens the sleeve and metadata stay visible beside the queue or lyrics.
         LinearLayout meta=put(splitPlayer?sleeve:player,box(true),FILL,small?68:height<600?88:112);
@@ -1708,6 +1794,10 @@ public final class MainActivity extends Activity {
         details.setAutoSizeTextTypeUniformWithConfiguration(10,small?11:13,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         playerHeart=put(meta,icon(R.drawable.heart,s(R.string.star_song),() -> {}),48,48);
         pad(playerHeart,11,11);
+        if (tv) {
+            remoteControl(smallArt);
+            loopRow(meta,null,null);
+        }
         makeTransport(small);
         // A compact queue preview fits below the transport on tall portrait screens.
         if (!splitPlayer && height>=700) {
@@ -1737,6 +1827,7 @@ public final class MainActivity extends Activity {
             control.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         }
         lyricTools.setVisibility(GONE);
+        if (tv) loopRow(lyricTools,null,null);
     }
 
     private void makeTransport(boolean small) {
@@ -1796,6 +1887,7 @@ public final class MainActivity extends Activity {
         put(controls,icon(R.drawable.next,s(R.string.next),() -> music.skip(1)),0,stepSize,1);
         lyricButton=put(controls,icon(R.drawable.lyrics,s(R.string.lyrics),this::toggleLyrics),option,option);
         pad(lyricButton,12,12);
+        if (tv) loopRow(controls,null,null);
     }
 
     private void playerMenu(View anchor) {

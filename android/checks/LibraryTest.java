@@ -172,6 +172,49 @@ public final class LibraryTest {
         check(TvPolicy.enabled(false,false,true,true,true));       // manual mode
         check(!TvPolicy.enabled(false,false,true,true,false));     // phone landscape
         check(!TvPolicy.enabled(true,true,false,true,true));       // car wins
+        // A five-tab strip wraps in either direction, even across repeated laps.
+        for (int step:new int[]{1,-1}) {
+            int at=0;
+            for (int i=1;i<=50;i++) {
+                at=TvPolicy.next(at,5,step,j -> true);
+                check(at==Math.floorMod(step*i,5));
+            }
+        }
+        check(TvPolicy.next(0,6,-1,i -> i==0 || i==3)==3);
+        check(TvPolicy.next(3,6,1,i -> i==0 || i==3)==0);
+        check(TvPolicy.next(1,4,1,i -> i==1)==1);
+        check(TvPolicy.next(0,1,-1,i -> false)==0);
+        check(TvPolicy.next(0,2,1,i -> true)==1 && TvPolicy.next(1,2,1,i -> true)==0);
+        TvPolicy.Horizontal keys=new TvPolicy.Horizontal();
+        check(keys.move(1,true,0,1000));         // initial down
+        check(!keys.move(1,false,0,1010));       // up on the newly focused button
+        check(keys.move(1,true,0,1020));         // rapid second tap
+        check(keys.move(1,true,1,1320));         // long press
+        check(!keys.move(1,true,2,1340));        // hardware burst
+        check(keys.move(1,true,3,1420));
+        check(!keys.move(1,false,3,1610));       // release after a repeat
+        check(keys.move(-1,true,0,1611));
+        int selected=0;
+        for (int i=0;i<=49;i++) {
+            if (keys.move(1,true,i,2000+20*i))
+                selected=TvPolicy.next(selected,5,1,j -> true);
+        }
+        check(selected==0); // 10 moves at 100 ms, two complete laps
+        for (int visible:new int[]{3,6,8,12}) {
+            // Simulate a held down key. A response taking one screen of
+            // movement still arrives before the footer on both page changes.
+            int loaded=60,arrival=-1,fetches=0;
+            for (int last=visible-1;last<145;last++) {
+                if (last==arrival) { loaded+=60; arrival=-1; }
+                if (arrival<0 && last>=TvPolicy.prefetchAt(loaded,visible,true)) {
+                    arrival=last+visible;
+                    fetches++;
+                }
+                if (last>=loaded) throw new AssertionError("reached footer before next page");
+            }
+            check(fetches==2 && loaded==180);
+            check(TvPolicy.prefetchAt(60,visible,false)==56);
+        }
         TvPolicy playback=new TvPolicy();
         int ticket=playback.ticket();
         check(playback.allow(ticket,true) && !playback.allow(ticket,false));

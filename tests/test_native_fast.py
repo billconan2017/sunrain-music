@@ -87,15 +87,15 @@ class NativeFastTests(unittest.IsolatedAsyncioTestCase):
         return uri
 
     async def login(self,user):
-        async def form():return dict(username=user,password='synthetic')
-        req=SimpleNamespace(remote='127.0.0.1',content_type='application/json',json=form)
+        async def form():return dict(username=user,password='mock')
+        req=SimpleNamespace(remote='::1',content_type='application/json',json=form)
         return json.loads((await self.handler['/auth/login'](req)).body)
 
     async def call(self,route,session,**params):
         rest=route=='getRandomSongs'
         if rest:
             params.update(u=session['username'],t=session['subsonicToken'],s=session['subsonicSalt'])
-        req=SimpleNamespace(remote='127.0.0.1',query=MultiDict(params),method='GET',
+        req=SimpleNamespace(remote='::1',query=MultiDict(params),method='GET',
             headers=MultiDict({'X-ND-Authorization':'Bearer '+session['token']}),
             match_info={'method':route})
         path='/rest/{method}.view' if rest else '/studio/api/'+route

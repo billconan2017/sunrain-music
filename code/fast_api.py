@@ -5,6 +5,7 @@ from contextlib import closing
 from aiohttp import web
 from libdb import connect
 import artist_sections,mv_sections,browse_cache
+import listen_order
 from artist_identity import initial, artist_label, for_listener
 from library_api import (Query, ID, UNKNOWN, FACETS, ROLE_LABELS, EXPLORE_AXES,
     number, facet_rows)
@@ -95,7 +96,9 @@ def public(c,rows,user):
             [tab,*buckets])})
     for r in rows:
         count=sizes.get((r['tab'],r['bucket']),1)
-        out.append(dict(for_listener(json.loads(r['doc'])),favorite=r['id'] in fav,version_count=count,versions_verified=bool(r['verified'])))
+        info=for_listener(json.loads(r['doc']))
+        if r['tab']=='audio':info=listen_order.display(info)
+        out.append(dict(info,favorite=r['id'] in fav,version_count=count,versions_verified=bool(r['verified'])))
     return out
 
 def groups(c,q,user,kind,artist_type='solo'):
@@ -187,6 +190,16 @@ def library(c,req,res):
     if ids is not None:
         by_id={r['id']:r for r in c.execute('SELECT s.*'+sql,args)}
         rows=[by_id[k] for k in ids if k in by_id][q.start:q.start+q.limit]
+    elif (res in ('tracks','queue') and q.tab=='audio' and wh=='s.tab=?'
+          and q.sort=='default' and q.order!='desc'):
+        keys=listen_order.home_positions(c,q.start,q.limit)
+        rows=[]
+        for offset in range(0,len(keys),300):
+            chunk=keys[offset:offset+300]
+            found={r['pos']:r for r in c.execute(
+                'SELECT rowid AS pos,* FROM xb_song WHERE tab=? AND rowid IN ('+marks(chunk)+')',
+                ['audio',*chunk])}
+            rows.extend(found[k] for k in chunk if k in found)
     else:
         rows=c.execute('SELECT s.*'+sql+' ORDER BY '+order+' LIMIT ? OFFSET ?',args+[q.limit,q.start])
     items=public(c,rows,user)

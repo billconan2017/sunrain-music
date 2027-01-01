@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="television">电视模式（切出即停播）</string>
-    <string name="tv_help">确定播放   ·   → 收藏   ·   ← 返回分类</string>
+    <string name="tv_help">← 分类   ·   → 收藏   ·   →↓ 底栏</string>
     <string name="reconnect">正在重新连接播放器…</string>
     <string name="opening">正在打开曲库…</string>
     <string name="player_start_failed">播放器启动失败，请重新打开应用</string>
@@ -38,7 +38,7 @@
     <string name="clear_search">清空搜索</string>
     <string name="search">搜索</string>
     <string name="songs">歌曲</string>
-    <string name="by_title">按歌名排列</string>
+    <string name="classics_first">经典优先</string>
     <string name="genres">音乐类型</string>
     <string name="all_genres">全部类型</string>
     <string name="earlier">提前</string>
