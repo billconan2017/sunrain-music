@@ -108,7 +108,33 @@ final class Library {
     private static byte[] read(String address, JSONObject body, int limit) throws Exception {
         return read(address,body,limit,null);
     }
+    // Scopes cancellation to one foreground browse action. Playback, lyrics,
+    // favourites and other clients use separate requests, even for the same account.
+    static final class BrowseRequest {
+        private static final ThreadLocal<BrowseRequest> owner=new ThreadLocal<>();
+        private volatile HttpURLConnection active;
+        private volatile boolean cancelled;
+        void cancel() {
+            cancelled=true;
+            HttpURLConnection old=active;
+            if (old!=null) java.util.concurrent.ForkJoinPool.commonPool().execute(old::disconnect);
+        }
+        private void check() throws InterruptedIOException {
+            if (cancelled) throw new InterruptedIOException();
+        }
+        List<Item> run(java.util.concurrent.Callable<List<Item>> read) throws Exception {
+            owner.set(this);
+            try {
+                check();
+                List<Item> found=read.call();
+                check();
+                return found;
+            } finally { owner.remove(); }
+        }
+    }
     private static byte[] read(String address, JSONObject body, int limit, String bearer) throws Exception {
+        BrowseRequest page=BrowseRequest.owner.get();
+        if (page!=null) page.check();
         HttpURLConnection c = (HttpURLConnection)new URL(address).openConnection();
         c.setConnectTimeout(6500);
         c.setReadTimeout(14000);
@@ -116,6 +142,7 @@ final class Library {
         c.setUseCaches(false);
         if (bearer!=null) c.setRequestProperty("X-ND-Authorization","Bearer "+bearer);
         try {
+            if (page!=null) { page.active=c; page.check(); }
             if (body != null) {
                 byte[] data = body.toString().getBytes(StandardCharsets.UTF_8);
                 c.setRequestMethod("POST");
@@ -125,6 +152,7 @@ final class Library {
                 try (OutputStream out = c.getOutputStream()) { out.write(data); }
             }
             int code = c.getResponseCode();
+            if (page!=null) page.check();
             if (code==403 && bearer!=null) throw new Error(Issue.HTTP,403);
             if (code == 401 || code == 403)
                 throw new Error(body != null && bearer==null ? Issue.WRONG_LOGIN : Issue.EXPIRED);
@@ -133,12 +161,16 @@ final class Library {
                 byte[] buffer = new byte[16384];
                 int n;
                 while ((n = in.read(buffer)) != -1) {
+                    if (page!=null) page.check();
                     if (out.size()+n > limit) throw new Error(Issue.SIZE);
                     out.write(buffer,0,n);
                 }
                 return out.toByteArray();
             }
-        } finally { c.disconnect(); }
+        } finally {
+            if (page!=null) page.active=null;
+            c.disconnect();
+        }
     }
     private static JSONObject json(String url, JSONObject body) throws Exception {
         return new JSONObject(new String(read(url,body,12*1024*1024),StandardCharsets.UTF_8));

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="television">电视模式（切出即停播）</string>
+    <string name="tv_help">确定播放   ·   → 收藏   ·   ← 返回分类</string>
     <string name="reconnect">正在重新连接播放器…</string>
     <string name="opening">正在打开曲库…</string>
     <string name="player_start_failed">播放器启动失败，请重新打开应用</string>

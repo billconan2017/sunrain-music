@@ -38,6 +38,7 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         button.setColorFilter(Skin.MINT);
         button.setContentDescription(s(label));
         button.setOnClickListener(v -> click.run());
+        if (TvMode.enabled(getContext())) Skin.remoteControl(button);
         return button;
     }
     VideoPlayer(Activity owner,Library api,Library.Item item,Executor worker) {
@@ -83,6 +84,7 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         toggle=action(R.drawable.play,R.string.play,this::toggle);
         controls.addView(toggle,dp(62),-1);
         progress=new SeekBar(owner);
+        if (TvMode.enabled(owner)) Skin.remoteControl(progress);
         progress.setContentDescription(s(R.string.position));
         controls.addView(progress,new LinearLayout.LayoutParams(0,-2,1));
         clock=new TextView(owner);
@@ -97,6 +99,8 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
             @Override public void onStartTrackingTouch(SeekBar bar) { dragging=true; }
             @Override public void onProgressChanged(SeekBar bar,int value,boolean user) {
                 clock.setText(time(value)+"  /  "+time(bar.getMax()));
+                if (user && !dragging && prepared && player!=null) try { player.seekTo(value); }
+                catch(IllegalStateException error) { fail(R.string.video_error); }
             }
             @Override public void onStopTrackingTouch(SeekBar bar) {
                 dragging=false;
@@ -180,6 +184,7 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
                 prepared=true;
                 status.setVisibility(View.GONE);
                 toggle.setEnabled(true);
+                if (TvMode.enabled(getContext())) toggle.requestFocus();
                 progress.setMax(Math.max(1,p.getDuration()));
                 progress.setEnabled(p.getDuration()>0);
                 toggle();
@@ -208,7 +213,11 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         guard.close();
         audio.abandonAudioFocusRequest(focus);
         if (source!=null) source.close();
-        if (player!=null) { player.release(); player=null; }
+        if (player!=null) {
+            MediaPlayer detached=player;
+            player=null;
+            MediaCache.retire(detached,prepared);
+        }
         super.dismiss();
     }
 }

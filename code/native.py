@@ -8,7 +8,10 @@ Studio adapter can change private favorites and submit reports in a test DB.
 It cannot write public tags, approve submissions or change the media.
 """
 import asyncio
+from array import array
+from collections import OrderedDict
 from contextlib import closing
+import random
 from types import SimpleNamespace
 import ipaddress
 import json
@@ -190,21 +193,103 @@ def _rows(*args, **kwargs):
     return list(_iter_rows(*args, **kwargs))
 
 
+def _projected_batch(db,tab,keys):
+    """Resolve a bounded set of projection rowids in the caller's read snapshot."""
+    sql="""SELECT s.rowid AS pos,t.id,t.tab,t.meta,t.cover_key,f.size
+           FROM xb_song s NOT INDEXED
+           CROSS JOIN tracks t ON t.id=s.id AND t.tab=s.tab
+           CROSS JOIN files f ON f.id=t.id AND f.stage=1 AND f.kind=t.tab
+           WHERE s.tab=? AND s.rowid IN ("""+','.join('?' for _ in keys)+')'
+    found={r['pos']:r for r in db.execute(sql,(tab,*keys))}
+    # SQLite returns rowid order. Restore the requested order before LIMIT.
+    return [found[k] for k in keys if k in found]
+
+
+def _random_songs(db,count,studio):
+    """Sample without replacement, with a single read snapshot for all probes."""
+    if not studio or not _projected(db):
+        return _rows(db,'audio',0,count,random=True,studio=studio)
+    # Separate extrema can each use a single B-tree seek. Don't join every
+    # song to tracks/files and sort the whole library to play a few songs.
+    lo,hi=db.execute("""SELECT (SELECT min(rowid) FROM xb_song),
+                              (SELECT max(rowid) FROM xb_song)""").fetchone()
+    if lo is None:return []
+    rows=[]
+    span=hi-lo+1
+    picks=random.sample(range(lo,hi+1),min(span,3*count+16)) if span<2**63 else []
+    offset=0
+    while len(rows)<count and offset<len(picks):
+        batch=picks[offset:offset+count-len(rows)+4]
+        rows.extend(_projected_batch(db,'audio',batch))
+        offset+=len(batch)
+    if len(rows)<count and len(picks)<span:
+        # Very sparse rowids or mostly non-audio. Walk just the covering tab
+        # index, keeping eight bytes per remaining candidate, never full docs.
+        tried=set(picks)
+        pool=array('q',(k for k, in db.execute(
+            "SELECT rowid FROM xb_song WHERE tab='audio'") if k not in tried))
+        while pool and len(rows)<count:
+            batch=[]
+            for _ in range(min(len(pool),max(16,count-len(rows)))):
+                i=random.randrange(len(pool))
+                batch.append(pool[i])
+                pool[i]=pool[-1]
+                pool.pop()
+            rows.extend(_projected_batch(db,'audio',batch))
+    return [item for row in rows[:count] if (item:=_item(row,True))]
+
+
+def _video_page(db,start,count,lang):
+    """Order the narrow projection first, opening track docs only in batches."""
+    import mv_sections
+    mv_sections.install(db)
+    sql="SELECT s.rowid FROM xb_song s WHERE s.tab='video'"
+    if lang:sql+=' AND mv_lang(s.id)=?'
+    sql+=' ORDER BY mv_sort(s.id),s.artist COLLATE NOCASE,s.rowid'
+    ordered=db.execute(sql,(lang,) if lang else ())
+    page=[]
+    while keys:=[r[0] for r in ordered.fetchmany(max(48,count))]:
+        for row in _projected_batch(db,'video',keys):
+            # As in _iter_rows: carrier eligibility precedes OFFSET/LIMIT,
+            # while final metadata validation follows it.
+            if start:
+                start-=1
+                continue
+            item=_item(row,True)
+            if item:page.append(item)
+            count-=1
+            if not count:return page
+    return page
+
+
 def _directory(db,query,initial,start,count,kind,sort):
     """Share the indexed web directory; only explicit native options reach this query."""
-    from fast_api import groups
+    from fast_api import artist_tier,groups
     from aiohttp import web
     if kind not in ('solo','band','ensemble','all') or sort not in ('name','popular','count'):
         raise web.HTTPBadRequest()
     if initial and not re.fullmatch('[A-Z#]',initial):
         raise web.HTTPBadRequest()
-    q=SimpleNamespace(tab='audio',mv_lang='',q=_norm(query),initial=initial,artist='',album='',
-                      year_filter=False,id='',work='',favorite=False,filters={},limit=count,start=start,
-                      order='asc' if sort=='name' else 'desc',sort=sort)
-    result=groups(db,q,'','artists',kind)
+    if not query and not initial and kind!='all':
+        # The native response has no tab totals. Use the same covering
+        # xb_browse_artist index and ranking, without a second DISTINCT scan.
+        order='count DESC,name'
+        if sort in ('popular','name'):
+            db.create_function('xb_known',1,artist_tier,deterministic=True)
+            order='xb_known(name) DESC,count DESC,name COLLATE NOCASE,name'
+            if sort=='name':order="initial='#',initial,"+order
+        rows=db.execute("""SELECT name,abbr AS initial,artist_type,count(*) AS count,
+                           min(CASE WHEN cover THEN id END) AS cover_id
+                           FROM xb_artist_members WHERE tab='audio' AND artist_type=?
+                           GROUP BY name ORDER BY """+order+' LIMIT ? OFFSET ?',(kind,count,start))
+    else:
+        q=SimpleNamespace(tab='audio',mv_lang='',q=_norm(query),initial=initial,artist='',album='',
+                          year_filter=False,id='',work='',favorite=False,filters={},limit=count,start=start,
+                          order='asc' if sort=='name' else 'desc',sort=sort)
+        rows=groups(db,q,'','artists',kind)['artists']
     return [dict(id=r['name'],name=r['name'],initial=r['initial'],artist_type=r['artist_type'],
                  count=r['count'],coverArt='mf-'+r['cover_id'] if r['cover_id'] else '')
-            for r in result['artists']]
+            for r in rows]
 
 
 def _artists(db,query,initial,start,count,studio=False):
@@ -326,6 +411,7 @@ def attach(app,db,verify,send_stream,roles=None,writer=None):
         # off its event loop and never cross a thread with an SQLite connection.
         from libdb import connect
         with closing(connect(True)) as reader:
+            reader.execute('BEGIN')
             return fn(reader,*args,**kwargs)
     async def run_read(valid,fn,*args,**kwargs):
         if main:
@@ -334,6 +420,28 @@ def attach(app,db,verify,send_stream,roles=None,writer=None):
             data=fn(db,*args,**kwargs)
         if not valid():raise web.HTTPUnauthorized()
         return data
+    # Only public, unsearched directory windows can enter this app-local
+    # cache. A new writer commit (including review changes) invalidates them.
+    windows=OrderedDict()
+    locks=[asyncio.Lock() for _ in range(16)]
+    def revision():
+        return writer.total_changes,db.execute('PRAGMA data_version').fetchone()[0]
+    async def public_window(valid,fn,*args):
+        from browse_cache import MAX_PAGE,encode
+        key=(fn,*args)
+        async with locks[hash(key)%len(locks)]:
+            if not valid():raise web.HTTPUnauthorized()
+            rev=revision()
+            hit=windows.get(key)
+            if hit and hit[0]==rev and hit[1]>time.monotonic():
+                windows.move_to_end(key)
+                return hit[2]
+            rows=await run_read(valid,fn,*args)
+            if rev==revision() and len(encode(rows))<=MAX_PAGE:
+                windows[key]=(rev,time.monotonic()+12,rows)
+                windows.move_to_end(key)
+                if len(windows)>32:windows.popitem(last=False)
+            return rows
     sessions=_Sessions()
     authz={}
 
@@ -432,10 +540,14 @@ def attach(app,db,verify,send_stream,roles=None,writer=None):
         start,count,query=page(req)
         initial=value(req,'initial','',1)
         if directory_enabled and ('artist_type' in req.query or 'sort' in req.query):
-            rows=await run_read(valid,_directory,query,initial,start,count,
-                                value(req,'artist_type','solo'),value(req,'sort','popular'))
+            fn,options=_directory,(value(req,'artist_type','solo'),value(req,'sort','popular'))
         else:
-            rows=await run_read(valid,_artists,query,initial,start,count,editable)
+            fn,options=_artists,(editable,)
+        if directory_enabled and not query and start+count<=300 and (not initial or re.fullmatch('[A-Z#]',initial)):
+            window=await public_window(valid,fn,'',initial,0,300,*options)
+            rows=window[start:start+count]
+        else:
+            rows=await run_read(valid,fn,query,initial,start,count,*options)
         return response(dict(artists=rows))
 
     async def genres(req):
@@ -450,8 +562,11 @@ def attach(app,db,verify,send_stream,roles=None,writer=None):
         if lang and (not directory_enabled or lang not in ('zh','en','other','unknown')):
             raise web.HTTPBadRequest()
         match=one(ident) if ident else None
-        rows=[] if match and not match['artist'] else await run_read(
-            valid,_rows,'video',start,count,query,match=match,studio=editable,mv_lang=lang)
+        if directory_enabled and not match and not query and start+count<=300:
+            rows=await public_window(valid,_video_page,start,count,lang)
+        else:
+            rows=[] if match and not match['artist'] else await run_read(
+                valid,_rows,'video',start,count,query,match=match,studio=editable,mv_lang=lang)
         return response(dict(videos=rows))
 
     async def video_stream(req):
@@ -524,7 +639,7 @@ def attach(app,db,verify,send_stream,roles=None,writer=None):
             rows=_rows(db,'audio',start,count,value(req,'query'),studio=editable)
             return result(searchResult3=dict(song=with_stars(user,rows)))
         if method=='getRandomSongs':
-            rows=_rows(db,'audio',0,number(req,'size',60,1,300),random=True,studio=editable)
+            rows=await run_read(valid,_random_songs,number(req,'size',60,1,300),editable)
             return result(randomSongs=dict(song=with_stars(user,rows)))
         if method=='getStarred2':
             if not editable:

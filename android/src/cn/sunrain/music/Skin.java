@@ -10,6 +10,23 @@ final class Skin {
     static final int BG=0xff090f18, PANEL=0xff131e2b, SOFT=0xff1c2b3a, MINT=0xff7ce9cd,
             INK=0xff07231f, TEXT=0xfff4f8fc, DIM=0xffa5b5c7, ERR=0xffffaf9f, AMBER=0xffffbd6b;
 
+    // Overlay, not a replacement background: the playing row keeps its mint mark.
+    static StateListDrawable remoteFocus(android.view.View view,boolean action) {
+        float density=view.getResources().getDisplayMetrics().density;
+        GradientDrawable ring=new GradientDrawable();
+        ring.setStroke(Math.max(2,Math.round(2.5f*density)),0xffffd493);
+        ring.setColor(0x22ffc573);
+        ring.setCornerRadius(11*density);
+        StateListDrawable state=new StateListDrawable();
+        state.addState(new int[]{action?android.R.attr.state_activated:android.R.attr.state_focused},ring);
+        state.addState(new int[0],new android.graphics.drawable.ColorDrawable(0));
+        return state;
+    }
+    static void remoteControl(android.view.View view) {
+        view.setDefaultFocusHighlightEnabled(false);
+        view.setForeground(remoteFocus(view,false));
+    }
+
     /** Low-contrast light behind the sleeve. Recompute the shader only when bounds change. */
     static final class Backdrop extends Drawable {
         private final Paint light=new Paint();

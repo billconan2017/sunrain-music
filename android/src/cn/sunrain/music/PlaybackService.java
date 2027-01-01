@@ -127,6 +127,10 @@ public final class PlaybackService extends Service {
         }
         return START_NOT_STICKY;
     }
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        if (TvMode.enabled(this)) end();
+        super.onTaskRemoved(rootIntent);
+    }
     private Notification notification() {
         return new Notification.Builder(this,CHANNEL)
                 .setSmallIcon(R.drawable.note).setLargeIcon(artwork).setContentIntent(openApp())
@@ -452,12 +456,13 @@ public final class PlaybackService extends Service {
     }
     private void releasePlayer() {
         cancelRecovery();
+        boolean audible=playing;
         ready = playing = buffering = waitingToSeek = false;
         if (source!=null) { source.close(); source=null; }
         if (player != null) {
             MediaPlayer old = player;
             player = null;
-            old.release();
+            MediaCache.retire(old,audible);
         }
     }
     void end() {

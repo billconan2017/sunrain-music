@@ -20,6 +20,7 @@ public final class LibraryTest {
     private static final int STREAM_SIZE=1024*1024+31;
     private static int ranges;
     private static boolean invalidRange;
+    private static Library.BrowseRequest interrupt;
     private static void check(boolean ok) {
         if (!ok) throw new AssertionError("Failed check "+(count+1));
         count++;
@@ -33,6 +34,7 @@ public final class LibraryTest {
         @Override public boolean usingProxy() { return false; }
         @Override public OutputStream getOutputStream() { return request; }
         @Override public int getResponseCode() {
+            if (interrupt!=null) { interrupt.cancel(); interrupt=null; }
             check(!getInstanceFollowRedirects() && !getUseCaches());
             check(url.getHost().equals("fixture.invalid"));
             path=url.getPath();
@@ -164,6 +166,34 @@ public final class LibraryTest {
         api.authorize(PASS);
         check(api.nativeAccess() && !api.session().toString().contains("unneeded"));
     }
+    private static void televisionChecks(Library api) throws Exception {
+        check(TvPolicy.enabled(false,true,true,true,false));       // Android TV
+        check(TvPolicy.enabled(false,false,false,true,false));     // generic box
+        check(TvPolicy.enabled(false,false,true,true,true));       // manual mode
+        check(!TvPolicy.enabled(false,false,true,true,false));     // phone landscape
+        check(!TvPolicy.enabled(true,true,false,true,true));       // car wins
+        TvPolicy playback=new TvPolicy();
+        int ticket=playback.ticket();
+        check(playback.allow(ticket,true) && !playback.allow(ticket,false));
+        playback.cancel();
+        check(!playback.allow(ticket,true)); // late shuffle reply after Home and re-entry
+        check(playback.allow(playback.ticket(),true));
+        for (int h:new int[]{180,213,310,342,504,590,749,1080,1432}) {
+            for (int min:new int[]{60,68,90,102,136}) {
+                int row=TvPolicy.rowHeight(h,min);
+                check(row>=min && h/row==h/min && h%row<h/min);
+            }
+        }
+        Library.BrowseRequest before=new Library.BrowseRequest();
+        before.cancel();
+        try { before.run(() -> { throw new AssertionError("ran cancelled page"); }); throw new AssertionError(); }
+        catch (InterruptedIOException expected) { check(true); }
+        Library.BrowseRequest during=interrupt=new Library.BrowseRequest();
+        try { during.run(() -> api.browse(TRACKS,"",0)); throw new AssertionError(); }
+        catch (InterruptedIOException expected) { check(interrupt==null); }
+        check(new Library.BrowseRequest().run(() -> api.browse(TRACKS,"",0)).size()==2);
+        check(api.browse(TRACKS,"",0).size()==2);
+    }
     public static void main(String[] args) throws Exception {
         URL.setURLStreamHandlerFactory(protocol -> new URLStreamHandler() {
             @Override protected URLConnection openConnection(URL u) { return new Connection(u); }
@@ -183,6 +213,7 @@ public final class LibraryTest {
         check(query.endsWith("_start=0&_end=60") && page.size()==2);
         check(page.get(0).art.equals("al-a") && page.get(0).favorite && page.get(0).composer.equals("丙"));
         check(page.get(1).art.equals("mf-b") && !page.get(1).favorite);
+        televisionChecks(api);
         mediaTests(api,page.get(0));
         check(!api.directoryFilters());
         payload=new JSONObject().put("username",NAME).put("subsonicSalt","abc")

@@ -10,6 +10,7 @@ import android.text.Spannable;
 import android.text.style.ForegroundColorSpan;
 import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.ScrollView;
@@ -86,6 +87,16 @@ final class LyricPane extends ScrollView {
         text.setText(value==null?"":value.text,TextView.BufferType.SPANNABLE);
         spaceLines(getHeight());
         scrollTo(0,0);
+    }
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        int key=event.getKeyCode();
+        if (event.getAction()==KeyEvent.ACTION_DOWN &&
+                (key==KeyEvent.KEYCODE_DPAD_UP || key==KeyEvent.KEYCODE_DPAD_DOWN)) {
+            scroll.cancel();
+            manualUntil=SystemClock.uptimeMillis()+4000;
+            follow=true;
+        }
+        return super.dispatchKeyEvent(event);
     }
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         int action=event.getActionMasked();

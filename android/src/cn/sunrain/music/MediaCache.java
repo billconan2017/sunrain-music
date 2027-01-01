@@ -3,11 +3,20 @@ package cn.sunrain.music;
 
 import android.content.*;
 import android.media.MediaDataSource;
+import android.media.MediaPlayer;
 import java.io.*;
 import java.util.concurrent.*;
 
 /** App-private storage shared by the service and foreground video player. */
 final class MediaCache {
+    // The owner detaches the instance and closes its range reader first. No
+    // callback may operate on this instance again. Native teardown can wait
+    // on the network or codec; don't hold the UI thread while it drains.
+    private static final ExecutorService disposal=Executors.newSingleThreadExecutor();
+    static void retire(MediaPlayer player,boolean audible) {
+        if (audible) try { player.pause(); } catch (IllegalStateException ignored) {}
+        disposal.execute(player::release);
+    }
     private static MediaCache instance;
     static synchronized MediaCache get(Context context) {
         if (instance==null) instance=new MediaCache(context.getApplicationContext());

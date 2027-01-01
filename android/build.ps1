@@ -59,7 +59,7 @@ try {
     & "$bin\jar.exe" cf "$tmp\app.jar" -C "$tmp\classes" .
     & "$bin\java.exe" -cp "$bt\lib\d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib $jar --output $tmp "$tmp\app.jar"
     $classes = & "$bt\dexdump.exe" -f "$tmp\classes.dex" | Select-String 'Class descriptor'
-    foreach ($className in "MainActivity","PlaybackService","CarBrowserService","Lyrics","LyricPane","Vault","Library","Skin","BuildOptions","Words","RangeStore","RangeReader","MediaCache","VideoPlayer","ParkingGuard") {
+    foreach ($className in "MainActivity","PlaybackService","CarBrowserService","Lyrics","LyricPane","Vault","Library","Skin","BuildOptions","Words","RangeStore","RangeReader","MediaCache","VideoPlayer","ParkingGuard","TvMode","TvPolicy") {
         if (!($classes -match "Lcn/sunrain/music/$className;")) { throw "Missing DEX class $className" }
     }
     # The allowlisted APK has a single DEX file. Fail closed on accidental embedded
