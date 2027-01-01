@@ -1,7 +1,7 @@
 """Small SQL projections keep the HTTP process independent of library size."""
 import json
 import artist_sections
-from artist_identity import initial
+from artist_identity import artist_label,initial
 def setup(db):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS xb_song(
@@ -39,7 +39,8 @@ def write_index(db,key,tab,e):
         album=excluded.album,year=excluded.year,duration=excluded.duration,genre=excluded.genre,
         cover=excluded.cover,lyric=excluded.lyric,role=excluded.role,work=excluded.work,
         bucket=excluded.bucket,verified=excluded.verified,search=excluded.search,doc=excluded.doc""",
-        (key,tab,t['title'],t['artist'],t['album'],e.year,t['duration'],t['genre'],int(t['cover']),
+        (key,tab,t['title'],artist_label(t['artist']) if tab in ('audio','video') else t['artist'],
+        t['album'],e.year,t['duration'],t['genre'],int(t['cover']),
         t['lyric_status'],t.get('artist_role') or '个人',t['work_id'],e.bucket,int(e.verified),e.search,
         json.dumps(t,ensure_ascii=False,separators=(',',':'))))
     people=[n for n in e.artists if artist_visible(n)]

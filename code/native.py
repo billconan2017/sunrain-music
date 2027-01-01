@@ -15,6 +15,7 @@ import secrets
 import time
 import unicodedata
 from bisect import bisect_right
+from artist_identity import artist_label, for_listener, simplified
 
 _TTL = 6*3600
 _VIDEO_PREFIX = '56696430'  # Android expects exactly 32 hexadecimal digits.
@@ -97,6 +98,8 @@ class _Sessions:
 
 def _item(row,studio=False):
     meta=json.loads(row['meta'])
+    if studio:
+        meta=for_listener(meta)
     if (meta.get('review') is not False or meta.get('kind')!=row['tab']
             or meta.get('id')!=row['id'] or not _ID.fullmatch(row['id'])):
         return None
@@ -143,12 +146,16 @@ def _iter_rows(db,tab,start,count,query='',artist='',genre='',random=False,match
             JOIN files f ON f.id=t.id AND f.stage=1 AND f.kind=t.tab
             WHERE s.tab=?"""
     if query and query!='""':
-        sql+=' AND instr(t.search,?)>0'
-        args.append(_norm(query))
+        if indexed:
+            sql+=' AND (instr(t.search,?)>0 OR instr(lower(s.artist),?)>0)'
+            args.extend((_norm(query),simplified(_norm(query))))
+        else:
+            sql+=' AND instr(t.search,?)>0'
+            args.append(_norm(query))
     if artist:
         member_table='xb_artist_members' if indexed and db.execute("SELECT 1 FROM sqlite_master WHERE name='xb_artist_members'").fetchone() else 'artists'
         sql+=f' AND EXISTS (SELECT 1 FROM {member_table} a WHERE a.id=t.id AND a.name=?)'
-        args.append(artist)
+        args.append(artist_label(artist) if member_table=='xb_artist_members' else artist)
     if genre:
         expr = _INDEX_GENRE if indexed else (_STUDIO_GENRE if studio else _GENRE)
         sql+=' AND '+expr+'=?'
@@ -160,7 +167,7 @@ def _iter_rows(db,tab,start,count,query='',artist='',genre='',random=False,match
         # Same complete credits/title only. No heuristic edition stripping.
         sql+=(" AND s.title=? AND s.artist=?" if indexed else
               " AND json_extract(t.meta,'$.title')=? AND json_extract(t.meta,'$.artist')=?")
-        args.extend((match['title'],match['artist']))
+        args.extend((match['title'],artist_label(match['artist']) if indexed else match['artist']))
     order = ' ORDER BY s.title COLLATE NOCASE,s.id' if indexed else _ORDER
     if indexed and tab=='video' and not random:
         import mv_sections
@@ -203,7 +210,7 @@ def _artists(db,query,initial,start,count,studio=False):
             sql+=' WHERE a.abbr=?'
             args=(initial,)
         sql+=' GROUP BY a.name ORDER BY a.name COLLATE NOCASE, a.name'
-    term=_norm(query)
+    term=simplified(_norm(query)) if ranked else _norm(query)
     rows=[]
     for r in db.execute(sql,args):
         if studio and not ranked and not artist_visible(r['name']):

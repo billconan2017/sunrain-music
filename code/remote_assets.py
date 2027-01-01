@@ -5,7 +5,7 @@ from email.utils import parsedate_to_datetime
 from lyric_lookup import SPECIAL, VERSION
 from phase2_lyrics import resolve
 from library_api import lang_code
-from artist_identity import is_placeholder
+from artist_identity import is_placeholder,simplified
 from extract import _thumb,_SPEED,_AD
 
 def agent():
@@ -31,7 +31,7 @@ class NoRedirect(u.HTTPRedirectHandler):
     def redirect_request(self,*a,**k):return None
 
 def clean(s):
-    return ' '.join(ud.normalize('NFKC',str(s or '')).casefold().split())
+    return ' '.join(simplified(ud.normalize('NFKC',str(s or ''))).casefold().split())
 
 def people(s):
     return tuple(sorted(x.strip() for x in re.split(r'\s*(?:[,、;&；]|\bfeat\.?\s+)\s*',clean(s)) if x.strip()))
@@ -70,6 +70,48 @@ def language(m,body):
     if code=='en':return has('[a-zA-Z]') and not has(r'[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]')
     return False
 
+def script_fit(m,body):
+    """Unknown language is not a conflict. Never infer a spoken dialect from Han text."""
+    code=lang_code(m.get('language',''))
+    if code not in ('','und','unknown','未知','不详','未知语种'):
+        return language(m,body)
+    hints=m['title']+' '+m['artist']
+    def has(pattern,text,n=1):return len(re.findall(pattern,text))>=n
+    han=r'[\u3400-\u9fff]'
+    kana=r'[\u3040-\u30ff]'
+    hangul=r'[\uac00-\ud7af]'
+    if has(kana,hints):return has(kana,body,10) and not has(hangul,body,5)
+    if has(hangul,hints):return has(hangul,body,10) and not has(kana,body,5)
+    if has(han,m['title']):
+        return has(han,body,18) and not has(kana,body,4) and not has(hangul,body,4)
+    if has('[a-zA-Z]',m['title'],3):
+        return has('[a-zA-Z]',body,30) and not has(han+'|'+kana+'|'+hangul,body,6)
+    return False
+
+def combine_sources(a,b):
+    """Two text sources may corroborate a recording with missing album metadata."""
+    if not a:return b
+    if not b:return a
+    if b['grade']=='exact':return b
+    if a['grade']=='exact':return a
+    def rank(doc):
+        return (doc['status']=='synced',doc.get('album_match',False),doc.get('unique',False),-doc['delta'])
+    best=max([a,b],key=rank)
+    if (a['provider']==b['provider'] or any(not s.get('corroborate') for s in (a,b))):return best
+    def core(s):
+        return re.sub(r'[\W_]+','',simplified(s).casefold())
+    def points(doc):
+        return [(core(i['text']),i['start_ms']) for i in doc['lines'] if len(core(i['text']))>=4]
+    left,right=points(a),points(b)
+    if len(left)<8 or len(right)<8:return best
+    # Match independent lines only, not a single repeated hook or a shared credit.
+    agree=set()
+    for text,t in left:
+        if any(text==other and abs(t-u)<=800 for other,u in right):agree.add(text)
+    if len(agree)<max(8,.65*max(len({e[0] for e in r}) for r in (left,right))):return best
+    return dict(best,grade='exact',match_note='两处来源的署名、曲名、时长与逐句时间一致',
+                peers=[a['provider'],b['provider']])
+
 def parse_text(m,record,unique=True):
     score=compare(m,record.get('trackName'),record.get('artistName'),record.get('albumName'),record.get('duration'))
     rid=record.get('id')
@@ -90,11 +132,21 @@ def parse_text(m,record,unique=True):
             ts=[r['start_ms'] for r in lines]
             if (any(type(x)!=int for x in ts) or min(ts)<0 or max(ts)>=m['duration']*1000
                     or len(set(ts))<4 or max(ts)<m['duration']*450 or ts!=sorted(ts)):continue
-        strong=(not weak and delta<=1.5 and unique and m.get('album_source')!='folder'
-                and m.get('lyric_status')=='none' and language(m,body) and field==('syncedLyrics' if synced else 'plainLyrics'))
-        if weak or delta>1.5:
+        script=script_fit(m,body)
+        sound=field==('syncedLyrics' if synced else 'plainLyrics')
+        album=not weak and m.get('album_source')!='folder'
+        # Static text also requires an unambiguous matching release. A real conflict
+        # with a local sidecar is adjudicated on the main DB thread, never here.
+        strong=(album and delta<=1.5 and unique and script and sound
+                and m.get('lyric_status') in ('none','review'))
+        support=bool(not album and unique and synced and sound and script and delta<=1)
+        why=('歌词文字与语种或标题不一致' if not script else '时长相差超过 1.5 秒' if delta>1.5 else
+             '有多个录音版本' if not unique else '缺少一致的专辑信息' if not album else
+             '歌词时间格式待核对' if not sound else '歌名、完整署名、专辑和时长一致')
+        if delta>1.5 or (not album and not support):
             lines=[dict(text=i['text'],start_ms=None) for i in lines];synced=False
         return dict(status='synced' if synced else 'static',lines=lines,offset_ms=0,delta=delta,
+                    unique=bool(unique),album_match=album,corroborate=support,match_note=why,
                     provider='LRCLIB',record_id=rid,grade='exact' if strong else 'review')
 
 class Fetch:
@@ -108,7 +160,7 @@ class Fetch:
         now=time.monotonic()
         sites={name for name,end in self.cooldown.items() if end>now}
         result=set()
-        if 'LRCLIB' in sites:result.add('lyrics')
+        if 'LRCLIB' in sites and '网易云' in sites:result.add('lyrics')
         if sites & {'网易云','网易云封面'} and sites & {'MusicBrainz','CAA'}:result.add('cover')
         return result
     def raw(self,site,url,image=False):
@@ -161,6 +213,27 @@ class Fetch:
             self.bytes-=len(self.cache.pop((site,url),b''))
             raise Temporary(site+' 响应异常')
     def lyrics(self,m):
+        from domestic_lyrics import netease
+        if not eligible(m) or 'lyrics' in (m.get('locks') or ()):return
+        cn=re.search('[\u3400-\u9fff]',m['title']+m['artist'])
+        sources=[('网易云',lambda:netease(self,m)),('LRCLIB',lambda:self.lrclib(m))]
+        found=None;errors=[]
+        for site,query in (sources if cn else reversed(sources)):
+            try:
+                left=self.cooldown.get(site,0)-time.monotonic()
+                if left>0:raise Cooling(site,left)
+                result=query()
+                found=combine_sources(found,result)
+                if found and found['grade']=='exact':return found
+            except Temporary as e:errors.append(e)
+            except (Invalid,ValueError,TypeError,AttributeError,KeyError):continue
+        if found:return found
+        if errors:
+            for error in errors:
+                if not isinstance(error,Cooling):raise error
+            raise min(errors,key=lambda e:e.delay)
+
+    def lrclib(self,m):
         api='https://lrclib.net/api/'
         results=self.obj('LRCLIB',api+'v2/search',track_name=m['title'],artist_name=m['artist'])
         if not isinstance(results,list):raise Temporary('LRCLIB 查询异常')
@@ -171,12 +244,13 @@ class Fetch:
             score=compare(m,r.get('trackName'),r.get('artistName'),r.get('albumName'),r.get('duration'))
             if score:matches.append((score,not r.get('hasSyncedLyrics'),r['id']))
         if not matches:return
-        matches.sort()
-        unique=len({key for score,_,key in matches if not score[0] and score[1]<=1.5})==1
+        pool={key for score,_,key in matches if not score[0] and score[1]<=1.5}
+        if not pool:pool={key for score,_,key in matches if score[1]<=1}
+        matches.sort(key=lambda item:(item[2] not in pool,item))
         for score,_,key in matches[:2]:
             record=self.obj('LRCLIB',api+'get/'+str(key))
             if not isinstance(record,dict) or record.get('id')!=key:continue
-            data=parse_text(m,record,unique)
+            data=parse_text(m,record,pool=={key})
             if data:return data
     def netease(self,m):
         base='https://music.163.com/api/search/get'

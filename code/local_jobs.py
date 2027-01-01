@@ -4,6 +4,7 @@ import json
 
 from aiohttp import web
 
+from artist_identity import for_listener
 from library_api import DISPLAY, ID
 
 
@@ -59,7 +60,7 @@ def attach_actions(app, writer):
         if priority is None and failure is None and writer.execute("SELECT 1 FROM sqlite_master WHERE name='xb_remote'").fetchone():
             if writer.execute("SELECT 1 FROM xb_remote WHERE id=? AND status='pending' AND priority<100",(key,)).fetchone():
                 with writer:writer.execute("UPDATE xb_remote SET priority=100 WHERE id=? AND status='pending'",(key,))
-        public = {k: v for k, v in track.items() if k in PUBLIC_FIELDS}
+        public = for_listener({k: v for k, v in track.items() if k in PUBLIC_FIELDS})
         public.update(favorite=bool(favorite), version_count=max(1, versions),
                       versions_verified=bool(verified))
         return web.json_response(dict(ready=priority is None and failure is None,

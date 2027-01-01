@@ -226,7 +226,7 @@ def build():
         if not raw:raise web.HTTPNotFound()
         c=json.loads(raw)
         if c['basis']!=t['lyric_revision'] or c['id']!=k or t['lyric_status'] in ('synced','static'):raise web.HTTPNotFound()
-        return reply(user=req['user'],**{f:c[f] for f in ('id','status','lines','provider','revision','record_id','offset_ms')})
+        return reply(user=req['user'],match_note=c.get('match_note',''),**{f:c[f] for f in ('id','status','lines','provider','revision','record_id','offset_ms')})
     async def cover(req):
         record=resolve(req.match_info['key'])
         data=db.execute('select bytes from artwork where k=?',(record['cover_key'],)).fetchone()

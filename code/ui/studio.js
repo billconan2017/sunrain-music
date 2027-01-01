@@ -53,7 +53,7 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
       <section class="st-scan" data-st="network" aria-label="联网刮削进度" hidden>
         <header><strong>联网刮削</strong><span data-st="phase"></span>${btn('toggleOnline','暂停联网')}</header>
         <div><span>已检查</span><progress data-st="progress" aria-label="联网检查进度"></progress><b data-st="checked"></b></div>
-        <footer data-st="stats"></footer><small class="st-privacy">按曲目信息查询歌词和封面。不发送音频、文件名、路径或账号凭据。</small><p class="st-attention" data-st="warning" hidden></p>
+        <footer data-st="stats"></footer><small class="st-privacy" data-st="lyricSources"></small><small class="st-privacy">按曲目信息查询歌词和封面。不发送音频、文件名、路径或账号凭据。</small><p class="st-attention" data-st="warning" hidden></p>
       </section>
     </div>
     <div class="st-metrics" data-st="metrics"></div>
@@ -90,6 +90,8 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
     find('progress').value=o.checked||0
     find('checked').textContent=n(o.checked)+' / '+n(total)
     find('stats').textContent='待查询 '+n(Math.max(0,o.pending-o.retry))+'　重试 '+n(o.retry)+'　已补歌词 '+n(o.lyrics)+'　已补封面 '+n(o.covers)+'　跳过 '+n(o.skipped)
+    const sources=o.lyric_auto_by_source||{}
+    find('lyricSources').textContent='歌词自动采用 · 网易云音乐 '+n(sources['网易云音乐']||0)+'　LRCLIB '+n(sources.LRCLIB||0)+'　待核对 '+n(o.lyric_review||0)+'　未匹配 '+n(o.lyric_missing||0)
     find('warning').hidden=!o.last_error
     find('warning').textContent=o.last_error?'上次异常 · '+o.last_error:''
     find('lyric-count').textContent=n(o.lyric_review)
@@ -122,7 +124,8 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
       box.innerHTML='<header><strong>'+esc(s.phase)+'</strong><span>本地刮削 · 内存 '+esc(s.ram)+'% / 90%</span></header>'+
         [['目录归类',s.classified],['标签与附件',s.done]].map(([label,num])=>'<div><span>'+label+'</span><progress max="'+Number(s.files||1)+'" value="'+Number(num||0)+'"></progress><b>'+n(num)+' / '+n(s.files)+'</b></div>').join('')+
         (pace?'<div class="st-rate">'+esc(pace)+'</div>':'')+
-        '<footer>封面 '+n(s.covers)+'　同步歌词 '+n(s.synced)+'　静态歌词 '+n(s.static)+'　异常 '+n(s.errors)+'</footer>'
+        '<footer>封面 '+n(s.covers)+'　同步歌词 '+n(s.synced)+'　静态歌词 '+n(s.static)+'　异常 '+n(s.errors)+'</footer>'+
+        '<small class="st-privacy">深入读取会逐个打开文件，检查时长、音质、内嵌标签、封面和同名歌词。只读原件，结果存入曲库数据库。</small>'
     }catch{
       if(released||ticket!==scanSeq)return
       box.hidden=false;box.textContent='暂时无法读取整理进度'
@@ -429,7 +432,7 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
         try{
           const c=await api('/api/candidate/'+id)
           if(c.id!==r.id||c.revision!==r.candidate_revision||!c.lines?.length)throw Error()
-          preview.textContent=c.lines.map(line=>{
+          preview.textContent=[c.provider,c.match_note].filter(Boolean).join(' · ')+'\n\n'+c.lines.map(line=>{
             const sec=Math.floor((line.start_ms||0)/1000)
             return (c.status==='synced'?String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0')+'   ':'')+line.text
           }).join('\n')

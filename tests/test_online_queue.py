@@ -66,6 +66,8 @@ class QueueTest(unittest.TestCase):
         with self.assertRaises(remote.Temporary) as first:
             fetch.raw('LRCLIB', url)
         self.assertNotIsInstance(first.exception, remote.Cooling)
+        self.assertEqual(fetch.blocked(), set())
+        fetch.cooldown['网易云'] = time.monotonic()+100
         self.assertEqual(fetch.blocked(), {'lyrics'})
         with self.assertRaises(remote.Cooling) as later:
             fetch.raw('LRCLIB', url)

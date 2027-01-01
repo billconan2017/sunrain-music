@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 import re
 import unicodedata
 
-from artist_identity import credits, initial
+from artist_identity import credits, initial, artist_label, simplified
 from library_api import artist_visible
 
 
@@ -56,8 +56,10 @@ _BANDS = {_compact(n) for n in (
 
 
 @lru_cache(maxsize=32768)
-def classify(name, role=''):
+def classify(name, role='', *, simplify=True):
     """Classify one credit, never assign the role of a co-performer to it."""
+    if simplify:
+        name = simplified(name)
     n = normal(name)
     if not n or len(n)>120 or _REJECT.fullmatch(n) or _AD.search(n):
         return ''
@@ -71,7 +73,10 @@ def classify(name, role=''):
         return 'band'
     if _MUSIC_GROUP.search(n) or _compact(n) in ('bandari','班得瑞','bandari班得瑞'):
         return 'ensemble'
-    if _BAND.search(n) or role=='团体':
+    # reindex.ORG labels trailing 团/组 at the full-credit level. Apply
+    # that fallback to each normalized member, even on a joint credit or
+    # if the original traditional spelling did not receive the group role.
+    if _BAND.search(n) or role=='团体' or (simplify and n.endswith(('团','组'))):
         return 'band'
     return 'solo'
 
@@ -91,7 +96,7 @@ def _compilation_label(db,key,artist):
     return prefix.strip() if sep and _COMPILATION.fullmatch(normal(prefix)) else ''
 
 
-def _rows(db,key,tab,artist,role,cover,people):
+def _rows(db,key,tab,artist,role,cover,people, *, simplify=True):
     if tab not in ('audio','video'):
         return
     names = set(name for name in people if name)
@@ -101,9 +106,12 @@ def _rows(db,key,tab,artist,role,cover,people):
             names.add(label)
         elif artist:
             names.update(name for _,name in credits(artist))
+    if simplify:
+        names={simplified(name) for name in names}
+        artist=artist_label(artist)
     for name in names:
         own_role = role if normal(artist)==normal(name) else ''
-        section = classify(name,own_role)
+        section = classify(name,own_role,simplify=simplify)
         if section:
             label = (own_role or '个人') if section=='solo' else '团体'
             yield (key,name,tab,initial(name),section,label,int(bool(cover)),normal(name))
@@ -153,3 +161,94 @@ def setup(db):
         db.execute('CREATE INDEX xb_artist_name ON xb_artist_members(tab,name,id)')
         db.execute('CREATE INDEX xb_artist_abbr ON xb_artist_members(tab,abbr,name,id)')
         db.execute('CREATE INDEX xb_artist_type ON xb_artist_members(tab,artist_type,name,id)')
+
+
+def _refresh_credit(db, key, simplify):
+    # Always re-read the current row inside the short write transaction. The
+    # scanner or a curator may have changed it since the preliminary SELECT.
+    row=db.execute("""SELECT tab,artist,json_extract(doc,'$.artist'),role,cover
+                      FROM xb_song WHERE id=? AND tab IN ('audio','video')""",(key,)).fetchone()
+    if not row:
+        return False
+    tab,shown,raw,role,cover=row
+    if not isinstance(raw,str):
+        raise ValueError('Artist projection has no recoverable original credit')
+    label=artist_label(raw) if simplify else raw
+    people=[r[0] for r in db.execute('SELECT name FROM xb_credits WHERE id=?',(key,))]
+    before={tuple(r) for r in db.execute("SELECT * FROM xb_artist_members WHERE id=?",(key,))}
+    after=set(_rows(db,key,tab,raw,role,cover,people,simplify=simplify))
+    if label!=shown:
+        db.execute('UPDATE xb_song SET artist=? WHERE id=?',(label,key))
+    if before!=after:
+        db.execute('DELETE FROM xb_artist_members WHERE id=?',(key,))
+        db.executemany(_INSERT,after)
+    return label!=shown or before!=after
+
+
+def migrate(db, *, simplify=True, batch=256, pause=.025):
+    """Rebuild changed *display* credits only. No media reads or metadata edits.
+
+    A fixed upper bound excludes later inserts, which already use the new
+    projection. The next run can start at zero, including after interruption.
+    Existing artist IDs, edit locks and original credit rows remain intact.
+    """
+    import time
+    if db.in_transaction or not 1<=batch<=512:
+        raise ValueError('Use a dedicated connection and a bounded read batch')
+    high=db.execute('SELECT coalesce(max(rowid),0) FROM xb_song').fetchone()[0]
+    cursor=changed=examined=0
+    while cursor<high:
+        # Materialize a small range, not an iterator that pins the WAL for
+        # the entire pass. The normal upgrade need not parse every JSON doc.
+        rows=list(db.execute("""SELECT rowid,id,artist FROM xb_song
+            WHERE rowid>? AND rowid<=? AND tab IN ('audio','video')
+            ORDER BY rowid LIMIT ?""",(cursor,high,batch)))
+        if not rows:
+            break
+        examined+=len(rows)
+        candidates={key for _,key,name in rows if artist_label(name)!=name}
+        end=rows[-1][0]
+        if simplify:
+            # Also cover credits recovered from a filename, e.g. a blank
+            # primary artist with a traditional compilation prefix.
+            candidates.update(k for k,name,section in db.execute("""SELECT s.id,a.name,a.artist_type
+                FROM xb_song s CROSS JOIN xb_artist_members a ON a.id=s.id
+                WHERE s.rowid>? AND s.rowid<=?""",(cursor,end))
+                if simplified(name)!=name or (section=='solo' and name.endswith(('团','组'))))
+        else:
+            candidates.update(k for k, in db.execute("""SELECT id FROM xb_song
+                WHERE rowid>? AND rowid<=? AND tab IN ('audio','video')
+                AND (artist='' OR artist IS NOT json_extract(doc,'$.artist'))""",(cursor,end)))
+            candidates.update(k for k,name in db.execute("""SELECT s.id,a.name
+                FROM xb_song s CROSS JOIN xb_credits a ON a.id=s.id
+                WHERE s.rowid>? AND s.rowid<=?""",(cursor,end))
+                if simplified(name)!=name or name.endswith(('团','组')))
+        pending=sorted(candidates)
+        for offset in range(0,len(pending),32):
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                for key in pending[offset:offset+32]:
+                    changed+=int(_refresh_credit(db,key,simplify))
+            if pause and offset+32<len(pending):
+                time.sleep(pause)
+        cursor=end
+        if pause:
+            time.sleep(pause)
+    return dict(examined=examined,changed=changed)
+
+
+if __name__=='__main__':
+    import argparse
+    import json
+    from contextlib import closing
+    import libdb
+    args=argparse.ArgumentParser(description='Refresh the derived artist directory only')
+    mode=args.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--upgrade',action='store_true')
+    mode.add_argument('--rollback',action='store_true',help='Stop writers first and restore the old application after rollback')
+    options=args.parse_args()
+    if not libdb.DB.is_file():
+        args.error('Existing database required')
+    libdb.low_priority()
+    with closing(libdb.connect()) as conn:
+        print(json.dumps(migrate(conn,simplify=options.upgrade)),flush=True)

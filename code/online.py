@@ -20,6 +20,7 @@ def setup(c):
         CREATE INDEX IF NOT EXISTS xb_remote_count ON xb_remote(status,kind,id);
         CREATE TABLE IF NOT EXISTS xb_online_log(id TEXT,kind TEXT,ts INTEGER,provider TEXT,record_id TEXT,
             revision TEXT,prior_meta TEXT,prior_doc TEXT,prior_key TEXT,PRIMARY KEY(id,kind,revision));
+        CREATE TABLE IF NOT EXISTS xb_lyric_audit(id TEXT,revision TEXT,prior_candidate TEXT,PRIMARY KEY(id,revision));
         CREATE INDEX IF NOT EXISTS xb_checked ON files(checked) WHERE checked>0;
     """)
 
@@ -43,6 +44,9 @@ def status(c):
         '联网补全中' if count('pending') else '等待重试' if left else '等待本地检查')
     return dict(enabled=enabled,phase=phase,checked=sum(counts.values())-left-count('skip')-count('local'),pending=left,
         lyrics=counts.get(('applied','lyrics'),0),covers=counts.get(('applied','cover'),0),
+        lyric_missing=counts.get(('missing','lyrics'),0),
+        lyric_auto_by_source=dict(c.execute("""SELECT provider,count(*) FROM xb_remote
+                                          WHERE kind='lyrics' AND status='applied' GROUP BY provider""")),
         lyric_review=c.execute('SELECT count(*) FROM studio_flags WHERE has_candidate=1').fetchone()[0],
         cover_review=c.execute('SELECT count(*) FROM xb_cover_review').fetchone()[0],
         retry=count('retry'),skipped=count('skip'),last_error=state(c,'net_error') if count('retry') else '')
@@ -60,17 +64,62 @@ def attach(app,c):
     app.router.add_post('/api/admin/online',toggle)
 
 BASE="""SELECT t.id,t.meta,t.tab,t.cover_key,t.has_candidate,t.lyric_status,
-               f.path,f.ver,f.sig,f.stage,f.checked,f.attachments,l.doc,
+               f.path,f.ver,f.sig,f.stage,f.checked,f.attachments,l.doc,l.candidate,
+               EXISTS(SELECT 1 FROM studio_reports p WHERE p.id=t.id AND p.done=0) AS reported,
                d.id AS edited FROM tracks t JOIN files f USING(id)
                JOIN lyrics l USING(id) LEFT JOIN studio_decision d USING(id)
                WHERE t.id=? AND NOT EXISTS(SELECT 1 FROM xb_todo WHERE id=t.id)"""
+def old_candidate(r,m):
+    # Only the previous matcher's unreviewed, version-bound LRCLIB result.
+    if not r['has_candidate'] or not r['candidate'] or r['edited'] or r['reported']:return False
+    try:prev=json.loads(r['candidate'])
+    except (TypeError,ValueError):return False
+    return (isinstance(prev,dict) and prev.get('provider')=='LRCLIB' and prev.get('grade')=='review'
+            and prev.get('reason')=='network' and 'match_note' not in prev and prev.get('id')==r['id']
+            and prev.get('basis')==m.get('lyric_revision') and bool(prev.get('revision'))
+            and prev['revision']==m.get('candidate_revision'))
+
+def local_gate(r):
+    try:doc=json.loads(r['doc'] or '{}')
+    except (TypeError,ValueError):return False
+    if not isinstance(doc,dict) or doc.get('lines'):return False
+    if r['lyric_status']=='none':return doc.get('reason') in (None,'','no_sources')
+    return r['lyric_status']=='review' and doc.get('reason') in (
+        'legacy_credits_missing','ambiguous_encoding','timestamp_order','malformed_marker')
+
+def upgrade_lyrics(c):
+    """Queue one gentle second pass on old misses. Leave review data intact until success."""
+    if state(c,'lyrics_v2'):return
+    cursor=int(state(c,'lyrics_v2_cursor') or 0)
+    rows=c.execute("""SELECT rowid,id,status FROM xb_remote WHERE rowid>? AND kind='lyrics'
+                    AND ((status='candidate' AND provider='LRCLIB')
+                    OR (status='missing' AND reason='no_match')) ORDER BY rowid LIMIT 48""",(cursor,)).fetchall()
+    with c:
+        c.execute('BEGIN IMMEDIATE')
+        for pos,key,status_ in rows:
+            r=c.execute(BASE,(key,)).fetchone()
+            if not r or r['edited'] or r['reported']:continue
+            m=json.loads(r['meta'])
+            if not needed(r,m,'lyrics'):continue
+            if status_=='candidate' and not old_candidate(r,m):continue
+            priority=25
+            if status_=='candidate':
+                # Identity conflicts keep the original candidate for a human.
+                if not local_gate(r):continue
+                priority=40+10*(m.get('candidate_status')=='synced')+5*(r['lyric_status']=='none')
+            c.execute("""UPDATE xb_remote SET status='pending',priority=?,due=0,reason='recheck'
+                         WHERE rowid=? AND id=? AND kind='lyrics' AND status=?""",(priority,pos,key,status_))
+        if rows:put(c,lyrics_v2_cursor=rows[-1][0])
+        if len(rows)<48:put(c,lyrics_v2=1)
+
 def needed(r,m,kind):
     locks=set(m.get('locks') or ())
     if r['tab']!='audio' or not r['checked'] or r['stage']!=1 or not eligible(m) or kind in locks:return False
     if r['edited'] and not locks:return False
     if kind=='lyrics' and r['edited'] and locks-{'cover'}:return False
     if kind=='lyrics':
-        return not r['has_candidate'] and r['lyric_status'] in ('review','none') and bool(m.get('lyric_revision'))
+        return (not r['reported'] and r['lyric_status'] in ('review','none') and bool(m.get('lyric_revision'))
+                and ((not r['has_candidate'] and r['candidate'] is None) or old_candidate(r,m)))
     return not r['cover_key']
 
 def enqueue(c,k,urgent=False):
@@ -124,23 +173,33 @@ def save(c,k,kind,original,data,snapshot,unchanged):
     # Call only inside the short commit transaction after all network I/O.
     r=c.execute(BASE,(k,)).fetchone()
     if (not r or r['meta']!=original or not needed(r,json.loads(original),kind)
+            or (kind=='lyrics' and (r['doc']!=snapshot['doc'] or r['candidate']!=snapshot['candidate']))
             or any(r[field]!=snapshot[field] for field in ('path','ver','sig','attachments'))):
         changed(c,k,kind,r);return
+    if kind=='lyrics' and r['has_candidate'] and (not data or data['grade']!='exact' or not local_gate(r)):
+        mark(c,k,kind,'candidate','LRCLIB','kept_for_review');return
     if not data:
         mark(c,k,kind,'missing',reason='no_match');return
     m=json.loads(original)
     if not unchanged:
         mark(c,k,kind,'skip',reason='stale');return
     exact=data['grade']=='exact'
-    if kind=='lyrics' and r['lyric_status']!='none':exact=False
+    if kind=='lyrics' and not local_gate(r):
+        exact=False
+        data=dict(data,grade='review',match_note='本地歌词信息存在冲突，须人工核对')
     provider=data['provider']
     revision=digest([k,r['ver'],kind,provider,data['record_id'],m['lyric_revision']])
     if kind=='lyrics':
+        revision=digest(['lyrics-v2',revision,data['status'],data['lines'],exact])
         doc=dict(data,id=k,basis=m['lyric_revision'],revision=revision,reason='network',lang=m.get('language') or 'und')
         if exact:
+            if r['candidate']:
+                c.execute('INSERT INTO xb_lyric_audit VALUES(?,?,?)',(k,revision,r['candidate']))
+            for field in ('candidate_revision','candidate_provider','candidate_status','match_note'):
+                m.pop(field,None)
             m.update(lyric_source=provider,lyric_revision=revision,lyric_status=doc['status'])
-            c.execute("UPDATE lyrics SET doc=? WHERE id=? AND candidate IS NULL",(pack(doc),k))
-            c.execute("UPDATE tracks SET lyric_status=?,meta=? WHERE id=?",(doc['status'],pack(m),k))
+            c.execute("UPDATE lyrics SET doc=?,candidate=NULL WHERE id=?",(pack(doc),k))
+            c.execute("UPDATE tracks SET has_candidate=0,lyric_status=?,meta=? WHERE id=?",(doc['status'],pack(m),k))
         else:
             m.update(candidate_revision=revision,candidate_provider=provider,candidate_status=doc['status'])
             c.execute("UPDATE lyrics SET candidate=? WHERE id=?",(pack(doc),k))
@@ -227,6 +286,7 @@ class Online:
                     why=str(e) if isinstance(e,Temporary) else '来源数据需重试 '+type(e).__name__
                     with c:mark(c,k,kind,'retry',reason=why,delay=min(43200,240*2**min(8,attempts)))
             self.seed()
+            upgrade_lyrics(c)
             job=self.next_job(self.fetch.blocked())
             if not job:return
             k,kind,attempts=job

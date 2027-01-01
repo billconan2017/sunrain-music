@@ -4,7 +4,38 @@ import hashlib
 import re
 import unicodedata
 from functools import lru_cache
-from musictext import repair
+from musictext import repair, _simp
+
+_JOINT = re.compile(r'[、;；,&＆]|(?<=[\u3400-\u9fff])[/／_+](?=[\u3400-\u9fff])|'
+                    r'\s+(?:feat(?:uring)?\.?|ft\.?|×|/|x)\s+',re.I)
+
+
+@lru_cache(maxsize=16384)
+def simplified(value):
+    """Convert script only. No nickname, fuzzy, transliteration or punctuation rules."""
+    if not value or not re.search(r'[\u3400-\u9fff\uf900-\ufaff]', value):
+        return value or ''
+    return _simp.convert(value)
+
+
+@lru_cache(maxsize=16384)
+def artist_label(value):
+    """Render a full credit without displaying a duplicate traditional spelling twice."""
+    converted=simplified(value)
+    if converted!=value and value and _JOINT.search(value):
+        names=[p.strip() for p in _JOINT.split(value)]
+        labels=list(dict.fromkeys(simplified(p) for p in names))
+        if all(names) and len(labels)<len(names):
+            return '、'.join(labels)
+    return converted
+
+
+def for_listener(track):
+    """Return simplified credits only in the outgoing document; preserve raw curator fields."""
+    if not track or track.get('review'):
+        return track
+    return dict(track,**{k:artist_label(track[k]) for k in ('artist','albumArtist')
+                         if isinstance(track.get(k),str)})
 
 
 _GENERIC = re.compile(
@@ -28,8 +59,7 @@ def is_placeholder(name):
 def credits(value):
     """Keep names such as AC/DC intact. Only split explicit joint credits."""
     name=unicodedata.normalize('NFKC',repair(value or '',field='artist')).strip()
-    parts=re.split(r'[、;；,&＆]|(?<=[\u3400-\u9fff])[/_+](?=[\u3400-\u9fff])|'
-                   r'\s+(?:feat(?:uring)?\.?|ft\.?|×|/|x)\s+',name,flags=re.I)
+    parts=_JOINT.split(name)
     result={}
     for part in parts:
         part=' '.join(part.split())
