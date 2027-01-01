@@ -102,6 +102,9 @@ def _rows(db,key,tab,artist,role,cover,people, *, simplify=True):
     names = set(name for name in people if name)
     if simplify:
         label=artist_label(artist)
+        if artist and artist.endswith('-'):
+            row=db.execute("SELECT json_extract(doc,'$.title') FROM xb_song WHERE id=?",(key,)).fetchone()
+            if row:label=for_listener(dict(artist=artist,title=row[0]))['artist']
         if label!=artist:
             names.clear()  # Split the cleaned credit, never a fragment of a leaked title.
         artist=label
@@ -213,7 +216,7 @@ def migrate(db, *, simplify=True, batch=256, pause=.025):
         if not rows:
             break
         examined+=len(rows)
-        candidates={key for _,key,name in rows if artist_label(name)!=name}
+        candidates={key for _,key,name in rows if artist_label(name)!=name or (name and name.endswith('-'))}
         end=rows[-1][0]
         if simplify:
             # Also cover credits recovered from a filename, e.g. a blank

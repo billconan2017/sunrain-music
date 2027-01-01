@@ -8,23 +8,28 @@ from musictext import repair, _simp
 
 _JOINT = re.compile(r'[、;；,&＆]|(?<=[\u3400-\u9fff])[/／_+](?=[\u3400-\u9fff])|'
                     r'\s+(?:feat(?:uring)?\.?|ft\.?|×|/|x)\s+',re.I)
-_BROKEN = re.compile(r'([^()（）\r\n]{1,100}?)\s+[-－–—]\s+([^()（）\r\n]{1,150}?)\s*([(（])')
+_BROKEN = re.compile(r'([^\r\n]{1,100}?)\s*[-－–—]\s*([^\r\n]{1,150}?)\s*([(（])(游戏|电影|电视剧|动画片)?')
 _HAN_DUET = re.compile(r'[\u3400-\u9fff]{2,5}(?:\s*[.．]\s*[\u3400-\u9fff]{2,5})+')
 _HAN_END = re.compile(r'(?<=[\u3400-\u9fff])\s*[.．。]+$')
 _GEM = re.compile(r'g[.．_]?\s*e[.．_]?\s*m[.．_]?\s*邓紫棋',re.I)
 _FIR = re.compile(r'f[.．_]?\s*i[.．_]?\s*r[.．_]?\s*飞儿乐团',re.I)
 # A hyphenated title from the legacy soundtrack pattern. Never strip an
 # arbitrary hyphen from a credited name.
-_GEM_THEME = re.compile(r'((?:g[.．_]?\s*e[.．_]?\s*m[.．_]?\s*)?邓紫棋)-([^-\r\n]{1,64})-',re.I)
+_THEME = re.compile(r'([^-()\r\n]{1,85})-([^-\r\n]{1,120})-')
+_USE = re.compile(r'电影|电视剧|主题曲|片尾曲|片头曲|插曲|推广曲|宣传曲|动画片|背景音乐|影视剧|网剧')
 
 
 def _broken_credit(value):
     # One clear "artist - song (" prefix only. Do not strip ordinary titles,
     # hyphenated bands, Edition (Live) or arbitrary parenthesized credits.
-    if not value or not value.endswith(('(','（')):
+    if not value or not value.endswith(('(','（','游戏','电影','电视剧','动画片')):
         return None
     match=_BROKEN.fullmatch(value)
-    if match and not re.search(r'\s+[-－–—]\s+',match[2]) and match[2].strip():
+    if match:
+        if not match[4] and not re.search(r'\s+[-－–—]\s+',value):return None
+        for part in (match[1],match[2]):
+            if not part.strip() or re.search(r'[-－–—]',part):return None
+            if re.search(r'[()（）]',re.sub(r'\([^()]*\)|（[^（）]*）','',part)):return None
         return match
     return None
 
@@ -33,7 +38,7 @@ def _person(value):
     label=_HAN_END.sub('',value.strip())
     if _FIR.fullmatch(label):
         return '飞儿乐团'
-    if _GEM.fullmatch(label) or _GEM_THEME.fullmatch(label):
+    if _GEM.fullmatch(label):
         return '邓紫棋'
     if _HAN_DUET.fullmatch(label):
         return re.sub(r'\s*[.．]\s*','、',label)
@@ -77,9 +82,10 @@ def for_listener(track):
     suffix=track.get('title') or ''
     if broken and re.fullmatch(r'[^()（）\r\n]{1,100}[)）]',suffix):
         left=broken[3]
-        view['title']=broken[2].strip()+(' (' if left=='(' else '（')+suffix[:-1]+(')' if left=='(' else '）')
-    theme=_GEM_THEME.fullmatch(simplified(track.get('artist') or ''))
-    if theme and re.search(r'电影|电视剧|片尾曲|片头曲|主题曲',suffix):
+        view['title']=broken[2].strip()+(' (' if left=='(' else '（')+(broken[4] or '')+suffix[:-1]+(')' if left=='(' else '）')
+    theme=_THEME.fullmatch(track.get('artist') or '')
+    if theme and _USE.search(suffix) and theme[2].strip() and not is_placeholder(theme[1].strip()):
+        view['artist']=artist_label(theme[1])
         view['title']=theme[2].strip()+' ('+suffix+')'
     return view
 

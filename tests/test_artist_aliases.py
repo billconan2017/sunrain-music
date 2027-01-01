@@ -108,7 +108,9 @@ class ArtistAliasTest(unittest.TestCase):
         self.assertEqual(artist_label('G_E_M_ 鄧紫棋'),'邓紫棋')
         self.assertEqual(artist_label('黃明志_G.E.M.鄧紫棋'),'黄明志、邓紫棋')
         self.assertEqual(artist_label('F.I.R.飛兒樂團'),'飞儿乐团')
-        self.assertEqual(artist_label('GEM邓紫棋-歌曲甲-'),'邓紫棋')
+        self.assertEqual(artist_label('演唱者 - 样本 (Live) ('),'演唱者')
+        self.assertEqual(artist_label('演唱者-样本 (游戏'),'演唱者')
+        self.assertEqual(artist_label('A-B-C ('),'A-B-C (')
         self.assertEqual(artist_label('阿依·达娜'),'阿依·达娜')
         self.assertEqual(artist_label('范晓萱 - Live (版)'),'范晓萱 - Live (版)')
         with self.db:
@@ -124,6 +126,18 @@ class ArtistAliasTest(unittest.TestCase):
         self.assertEqual(self.api('artist',name='陈亦迅')['count'],1)
         self.assertEqual(self.api('artist',name='葉倩文')['count'],3)
         self.assertEqual(self.api('tracks',id=f'{23:024x}')['tracks'][0]['artist'],'陈奕迅、叶倩文')
+
+    def test_theme_credit_needs_paired_context(self):
+        with self.db:
+            key=self.add(65,'演唱者-样本甲-',title='某电影主题曲')
+            other=self.add(66,'甲-乙-',title='普通样本')
+        self.assertEqual(self.api('artist',name='演唱者')['count'],1)
+        self.assertEqual(self.api('tracks',id=key)['tracks'][0]['title'],'样本甲 (某电影主题曲)')
+        self.assertEqual(self.api('tracks',id=other)['tracks'][0]['artist'],'甲-乙-')
+        artist_sections.migrate(self.db,simplify=False,pause=0)
+        artist_sections.migrate(self.db,pause=0)
+        self.assertEqual(self.api('artist',name='演唱者')['count'],1)
+        self.assertEqual(artist_sections.migrate(self.db,pause=0)['changed'],0)
 
     def test_fix_already_simplified_index_and_keep_raw_fields(self):
         wrong='周杰伦 - 一路向北 ('
