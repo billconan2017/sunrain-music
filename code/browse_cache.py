@@ -128,8 +128,8 @@ class Pages:
         self.backend=configured()
         self.memory=OrderedDict()
         self.stripes=[asyncio.Lock() for _ in range(64)]
-    def put(self,key,body):
-        self.memory[key]=(time.monotonic()+12,body)
+    def put(self,key,body,ttl=12):
+        self.memory[key]=(time.monotonic()+min(12,ttl),body)
         self.memory.move_to_end(key)
         if len(self.memory)>48:self.memory.popitem(last=False)
     async def get(self,key):
@@ -139,8 +139,9 @@ class Pages:
             raw=await self.backend.transfer(key)
             if raw:
                 until,doc=json.loads(raw)
-                if time.time()<until:
-                    self.put(key,encode(doc))
+                remaining=until-time.time()
+                if remaining>0:
+                    self.put(key,encode(doc),remaining)
                     return doc,'redis'
         return None,'sqlite'
     async def save(self,key,result):

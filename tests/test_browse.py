@@ -66,6 +66,10 @@ class BrowseTests(unittest.TestCase):
             p.memory.clear()
             self.assertEqual((await p.get(key))[1],'redis')
             p.memory.clear()
+            p.backend.raw=b.encode([b.time.time()+2,{'artists':[]}])
+            self.assertEqual((await p.get(key))[1],'redis')
+            self.assertLessEqual(p.memory[key][0]-b.time.monotonic(),2)
+            p.memory.clear()
             p.backend=None
             self.assertIsNone((await p.get(key))[0])
         asyncio.run(run())

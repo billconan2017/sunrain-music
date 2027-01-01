@@ -147,7 +147,7 @@ def legacy_readings(value):
         for codec in ('gbk','big5','utf8'):
             try:
                 text=raw.decode(codec)
-                if (text.encode(codec)==raw and re.search(r'[\u3400-\u9fff]',text)
+                if (text.encode(codec)==raw and re.search(r'[\u3041-\u3096\u30a1-\u30fa\u3400-\u9fff]',text)
                         and text not in readings):
                     readings.append(text)
             except UnicodeError:
@@ -247,6 +247,13 @@ def _validate(row, item):
     if ('album' in item['patch'] and item['patch']['album']=='' and
             _PROMO.search(_normal(m.get('album')))):
         patch['album']=''
+    # A source watermark can occupy the entire genre field. Never discard a
+    # mixed value like "Rock [example.com]", and never guess a replacement.
+    clear_ad_genre = (verified and item['patch'].get('genre')=='' and
+                      re.fullmatch(r'\[?(?:[a-z0-9-]+\.)+(?:com|cn|net|org|top|vip)'
+                                   r'(?:收藏|分享)?\]?',_normal(m.get('genre'))))
+    if clear_ad_genre:
+        patch['genre']=''
     if set(patch)!=set(item['patch']):
         raise ValueError('不能清空已有字段')
     if any(_UNSAFE.search(v) or len(v)>(100 if k in ('genre','language') else 220)
@@ -282,7 +289,7 @@ def _validate(row, item):
                 raise ValueError('旧编码需逐项核对完整文件名和署名')
     for key,value in patch.items():
         old=_normal(m.get(key))
-        if key in proofs:continue
+        if key in proofs or (key=='genre' and clear_ad_genre):continue
         if key in ('artist','title') and _PROMO.search(old) and old!=_normal(value):
             raise ValueError('推广文字缺少完整文件名佐证 · '+key)
         if key=='album' and _PROMO.search(old) and _normal(value) in ('',_strip_promo(old)):continue

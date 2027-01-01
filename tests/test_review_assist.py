@@ -172,8 +172,21 @@ class ReviewAssistTest(unittest.TestCase):
         change=self.verified_change('样本曲目 (现场).mp3','样本曲目','样本歌手')
         self.assertFalse(ra.preview(self.db,[change])['count'])
 
+    def test_genre_watermark_requires_full_match_and_credit_proof(self):
+        for genre,ok in [('流行',False),('Pop [example.com]',False),
+                         ('[example.com分享]',True),('example.net收藏',True)]:
+            with self.db:
+                self.db.execute("UPDATE tracks SET meta=json_set(meta,'$.genre',?) WHERE id=?",
+                                (genre,self.audio))
+            item=self.verified_change('样本歌手 - 样本曲目.flac','样本曲目','样本歌手',
+                                      old_artist='样本歌手[example.com分享]')
+            item['patch']['genre']=''
+            self.assertEqual(bool(ra.preview(self.db,[item])['count']),ok)
+            item['patch']['artist']='同名歌手'
+            self.assertEqual(ra.preview(self.db,[item])['count'],0)
+
     def test_old_encoding_needs_exact_corroboration(self):
-        for original,codec in (('缘','gbk'),('繁體歌曲','big5')):
+        for original,codec in (('缘','gbk'),('繁體歌曲','big5'),('みちづれ','gbk')):
             broken=original.encode(codec).decode('latin1')
             self.assertIn(original,ra.legacy_readings(broken))
             change=self.verified_change('11 '+original+'.mp3',original,'样本歌手',
