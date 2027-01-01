@@ -439,7 +439,7 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
     clear()
     const past=section==='history',covers=section==='covers'
     find('filters').hidden=past||covers
-    find('pager').hidden=past
+    find('pager').hidden=false
     find('pager').replaceChildren()
     const tab=past||covers||section==='online'?section:'library'
     for(const b of host.querySelectorAll('.st-tabs button'))b.setAttribute('aria-pressed',b.dataset.action===tab)
@@ -452,9 +452,9 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
         if(!d.items.length&&page>1)return load('covers',Math.max(1,Math.min(page-1,Math.ceil(d.total/d.limit))))
         return drawCovers(d)
       }
-      const [data,counts]=await Promise.all([api('/api/review'+(past?'/history':'?'+new URLSearchParams({state:section,page,q}))),past?api('/api/review?limit=1'):null])
+      const [data,counts]=await Promise.all([api('/api/review'+(past?'/history?page='+page:'?'+new URLSearchParams({state:section,page,q}))),past?api('/api/review?limit=1'):null])
       if(n!==seq||released)return
-      if(past){metrics(counts.counts);audit(data)}
+      if(past){metrics(counts.counts);audit(data);pager(data)}
       else if(!data.items.length&&page>1)load(section,Math.max(1,Math.ceil(data.total/data.limit)))
       else draw(data)
     }catch(e){

@@ -223,11 +223,15 @@ def listing(db, params):
     return dict(items=[describe(x) for x in rows], counts=counts, total=total, page=page, limit=limit)
 
 
-def history(db):
+def history(db, params=None):
+    page=int((params or {}).get('page','1'))
+    if not 1<=page<=100000:raise ValueError('页码无效')
+    limit=30
+    total=db.execute('SELECT count(*) FROM studio_batches').fetchone()[0]
     rows = db.execute("""SELECT batch,actor,created,action,count,note,undone_by,
         (SELECT json_extract(c.before,'$.meta.title') FROM studio_changes c
-        WHERE c.batch=b.batch LIMIT 1) AS title FROM studio_batches b ORDER BY b.rowid DESC LIMIT 100""")
-    return dict(items=[dict(r) for r in rows])
+        WHERE c.batch=b.batch LIMIT 1) AS title FROM studio_batches b ORDER BY b.rowid DESC LIMIT ? OFFSET ?""",(limit,(page-1)*limit))
+    return dict(items=[dict(r) for r in rows],page=page,limit=limit,total=total)
 
 
 def numeric_preview(db):
@@ -546,6 +550,15 @@ def attach(app, db):
     from aiohttp import web
     setup(db)
 
+    import asyncio
+    from contextlib import closing
+    from libdb import connect
+    readers=asyncio.Semaphore(2)
+    def page_read(path,query):
+        with closing(connect(True)) as rd:
+            rd.execute('BEGIN')
+            return (history if path=='/history' else listing)(rd,query)
+
     def route(method, path, fn, admin=True):
         async def endpoint(req):
             if not req.get('user'):
@@ -553,6 +566,9 @@ def attach(app, db):
             if admin and req.get('admin') is not True:
                 raise web.HTTPForbidden()
             try:
+                if method=='GET' and path in ('','/history'):
+                    async with readers:
+                        return web.json_response(await asyncio.to_thread(page_read,path,dict(req.query)))
                 return web.json_response(fn(req))
             except Conflict as err:
                 return web.json_response({'message':str(err)},status=409)
@@ -563,7 +579,7 @@ def attach(app, db):
         app.router.add_route(method, '/api/review'+path, endpoint)
 
     route('GET','', lambda r: listing(db,r.query))
-    route('GET','/history', lambda r: history(db))
+    route('GET','/history', lambda r: history(db,r.query))
     route('GET','/numeric-preview', lambda r: numeric_preview(db))
     route('GET','/{id}', lambda r: detail(db,r.match_info['id']))
     route('POST','/report',lambda r: report(db,r['user'],r['body']),False)

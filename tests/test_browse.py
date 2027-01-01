@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Real SQLite and synthetic documents, no media or external domains."""
 import unittest
+import asyncio
+import json
 from multidict import MultiDict
 if __package__:
     from . import test_artist_aliases as source
@@ -19,6 +21,54 @@ class BrowseTests(unittest.TestCase):
         self.db=case.db
         self.api=case.api
         self.add=case.add
+
+    def test_known_first_and_letter_secondary(self):
+        with self.db:
+            for i in range(22,38):self.add(i,'陈测试')
+        names=lambda **p:[r['name'] for r in self.api('artists',limit='48',**p)['artists']]
+        self.assertLess(names(sort='popular').index('陈奕迅'),names(sort='popular').index('陈测试'))
+        self.assertLess(names(sort='name').index('陈奕迅'),names(sort='name').index('陈测试'))
+        self.assertEqual(names(sort='count')[0],'陈测试')
+        self.assertEqual(len(names(sort='popular')),len(names(sort='count')))
+
+    def test_public_page_keeps_user_specific_state_private(self):
+        b=fast.browse_cache
+        result=self.api('queue',limit='60')
+        page=b.sanitize(result)
+        self.assertNotIn('user',page)
+        self.assertNotIn('favorite',page['tracks'][0])
+        restored=b.personalize(self.db,json.loads(b.encode(page)),'queue','listener')
+        self.assertEqual(sum(t['favorite'] for t in restored['tracks']),1)
+        other=b.personalize(self.db,json.loads(b.encode(page)),'queue','new')
+        self.assertEqual(sum(t['favorite'] for t in other['tracks']),0)
+        for param in [dict(favorite='1'),dict(tab='review'),dict(ids='x'),dict(q='y')]:
+            self.assertIsNone(b.shareable('queue',MultiDict(**param)))
+        self.assertIsNone(b.shareable('queue',MultiDict([('limit','60'),('limit','7')])))
+        with self.db:self.db.execute("UPDATE xb_song SET tab='review' WHERE id=?",(page['tracks'][0]['id'],))
+        self.assertIsNone(b.personalize(self.db,page,'queue','new'))
+
+    def test_remote_cache_works_after_memory_eviction(self):
+        b=fast.browse_cache
+        class FakeRedis:
+            raw=None
+            async def transfer(self,key,data=None):
+                if data is not None:self.raw=data
+                return self.raw
+        async def run():
+            p=b.Pages()
+            p.backend=FakeRedis()
+            key=b.shareable('artists',MultiDict(page='1',sort='popular',limit='48'))
+            self.assertIsNotNone(key)
+            doc={'user':'local-user','artists':[{'name':'歌手'}]}
+            await p.save(key,doc)
+            self.assertNotIn(b'local-user',p.backend.raw)
+            self.assertEqual((await p.get(key))[1],'memory')
+            p.memory.clear()
+            self.assertEqual((await p.get(key))[1],'redis')
+            p.memory.clear()
+            p.backend=None
+            self.assertIsNone((await p.get(key))[0])
+        asyncio.run(run())
 
     def test_compact_is_a_subset_and_never_groups_albums(self):
         with self.db:

@@ -5,6 +5,11 @@ Take a snapshot with pending(db). Pass preview(db, changes) up to 50 records
 with id, stamp, patch and evidence. Review its items and omitted list first.
 Only publish(db, plan) writes, in a single undoable Studio batch. No network
 requests, source writes, paths supplied by callers, or model credentials.
+
+For individually verified credits, use pending(db, verified=True) and provide
+verified=True on EACH selected item, with both artist and title in patch.
+This does not bypass a lock, a draft, or a conflicting credit. An old track
+number in place of a title also requires a corroborating catalog object.
 """
 import hashlib
 import json
@@ -14,6 +19,7 @@ import secrets
 import time
 from pathlib import PurePosixPath
 
+import archive_metadata
 import artist_identity
 import extract
 import libdb
@@ -38,13 +44,17 @@ _VERSION = re.compile(r'(?:live(?:版)?|演唱会(?:版)?|现场(?:版)?|翻唱(
 _PROMO = re.compile(r'(?:https?://|www\.|\.(?:com|cn|net|org|top|vip)(?![a-z])|公众号|加群|微信群|'
                     r'免费下载|(?:车载|hifi|无损|高端).{0,10}音质.{0,25}(?:随行|驾驶|关注))',re.I)
 _BRACKET = re.compile(r'\[[^\[\]]+\]|【[^【】]+】|\([^()]+\)')
+_AD_REASON = '含推广或付费链接，需核对来源'
+_INDEX = re.compile(r'^\d{1,3}(?:[.、_ ]+[-－—–]?|[-－—–])\s*')
+_LABEL = r'(?:(?:audio\s*)?track|音轨|曲目|轨道)[\s_.-]*'
+_TRACK = re.compile(_LABEL+r'\d{1,3}|0\d{1,2}|(\d{1,3})[\s_.-]+'+_LABEL+r'\1',re.I)
 
 
 def _digest(value):
     return hashlib.sha256(studio.pack(value).encode()).hexdigest()
 
 
-def _why(row, m):
+def _why(row, m, verified=False):
     if row['tab']!='review' or row['state']!='pending' or row['revision'] or row['comment'] or m.get('locks'):
         return '已有决定、备注或锁定字段'
     if (row['kind'] not in studio.FORMS or m.get('kind')!=row['kind'] or m.get('id')!=row['id']
@@ -61,20 +71,25 @@ def _why(row, m):
     doc=json.loads(row['doc'] or '{}')
     if doc.get('lines') or doc.get('status')!=row['lyric_status']:
         return '歌词版本需单独核对'
-    if re.search('推广|付费|载体需核对|时长过短|文件损坏',m.get('reason','')):
+    reason=m.get('reason','')
+    if (re.search('推广|付费|载体需核对|时长过短|文件损坏',reason)
+            and not (verified and reason==_AD_REASON)):
         return '需要检查来源或文件完整性'
     return ''
 
 
-def pending(db):
+def pending(db, *, verified=False):
     """Read-only. Include blockers so the caller can account for every item."""
+    if type(verified) is not bool:
+        raise ValueError('核对标记必须为布尔值')
     result=[]
     for row in db.execute(_SELECT + ' WHERE '+studio.PENDING+' ORDER BY t.id'):
         m=json.loads(row['meta'])
         path=PurePosixPath(row['path'])
-        why=_why(row,m)
+        why=_why(row,m,verified)
         result.append(dict(id=row['id'],ver=row['ver'],stamp=_digest(dict(row)),
                            file=path.name,folder=path.parent.name,kind=row['kind'],
+                           singer_folder=archive_metadata.context(row['path'])[2],
                            duration=m.get('duration',0),reason=m.get('reason',''),
                            eligible=not why,why=why,
                            **{k:m.get(k,'') for k in _ALLOWED}))
@@ -118,14 +133,112 @@ def _filename_proof(stem, artist, title, old_artist, old_title, kind):
     return possible
 
 
+def legacy_readings(value):
+    """Possible reversible readings, never an automatic choice of encoding."""
+    # Work from the original spelling. NFKC and lower() can destroy bytes.
+    if not isinstance(value,str) or value.isascii() or len(value)>512:
+        return ()
+    readings=[]
+    for source in ('latin1','cp1252'):
+        try:
+            raw=value.encode(source)
+        except UnicodeError:
+            continue
+        for codec in ('gbk','big5','utf8'):
+            try:
+                text=raw.decode(codec)
+                if (text.encode(codec)==raw and re.search(r'[\u3400-\u9fff]',text)
+                        and text not in readings):
+                    readings.append(text)
+            except UnicodeError:
+                continue
+    return tuple(readings)
+
+
+def _check_catalog(catalog, artist, title, duration):
+    """Check a single operator-supplied unique hit, without contacting a service."""
+    if (not isinstance(catalog,dict) or
+            set(catalog)!={'provider','record_id','artist','title','duration','unique'}
+            or catalog['unique'] is not True):
+        raise ValueError('需要唯一的外部曲库匹配记录')
+    provider=catalog['provider']
+    record=catalog['record_id']
+    if (not isinstance(provider,str) or not re.fullmatch(r'[\w. +\-]{2,48}',provider)
+            or not provider.strip() or _PROMO.search(provider)
+            or type(record) not in (str,int) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}',str(record))):
+        raise ValueError('需要曲库名称和条目编号，不接受网址')
+    values=validate_fields({k:catalog[k] for k in ('artist','title')},('artist','title'))
+    if _normal(values.get('artist'))!=artist or _normal(values.get('title'))!=title:
+        raise ValueError('外部曲库的歌手或歌名不完全一致')
+    seconds=catalog['duration']
+    if type(seconds) not in (int,float) or not 10<=seconds<=86400 or abs(duration-seconds)>1.5:
+        raise ValueError('外部曲库的时长不符')
+
+
+def _verified_proof(path, m, new, patch, item):
+    """Require independent evidence for exceptional repairs on a named recording."""
+    if not {'artist','title'}<=patch.keys():
+        raise ValueError('逐项核对需要明确提交歌手和曲名')
+    for key in ('title','artist','album','albumArtist','composer','genre'):
+        text=_normal(new.get(key))
+        if _PROMO.search(text) or extract._AD.search(text) or extract._NOTICE.search(text):
+            raise ValueError('核对后仍含推广或付费提示 · '+key)
+    artist,title=_normal(new['artist']),_normal(new['title'])
+    external='catalog' in item
+    if external:
+        _check_catalog(item['catalog'],artist,title,m['duration'])
+    name=PurePosixPath(path)
+    stem=_strip_promo(_normal(name.stem))
+    names={stem,_INDEX.sub('',stem)}
+    singer=_normal(archive_metadata.context(path)[2])
+    folder=artist==singer if singer else artist==_normal(name.parent.name)
+    # Preserve hyphens inside an artist or title. Both credits must match
+    # completely, including live, remix and other edition suffixes.
+    pair=any(re.fullmatch(re.escape(a)+_CREDIT.pattern+re.escape(b),s)
+             or s==a+'《'+b+'》' for s in names for a,b in ((artist,title),(title,artist)))
+    old_artist,old_title=_normal(m.get('artist')),_normal(m.get('title'))
+    if not pair and not (title in names and (folder or (external and artist==old_artist))):
+        raise ValueError('文件名和歌手目录未完整印证歌手与曲名')
+    if not (folder or artist==old_artist or title==old_title or external):
+        raise ValueError('文件名缺少独立的署名或标题佐证')
+    if singer and not folder:
+        # Some overseas shelves combine the Latin name and its Chinese name.
+        bilingual=(re.fullmatch(r'[a-z][a-z .-]*',artist)
+                   and re.fullmatch(re.escape(artist)+r'\s*[\u3400-\u9fff]+',singer))
+        if not (bilingual and pair and old_artist==artist):
+            raise ValueError('歌手目录与核对署名冲突')
+    proofs=set()
+    for key,old,value in (('artist',old_artist,artist),('title',old_title,title)):
+        if not old or value==old:
+            continue
+        if key=='title' and _TRACK.fullmatch(old.strip('[]【】 ')):
+            if not external:
+                raise ValueError('音轨序号不能替代曲名，需要曲库核对时长和署名')
+        elif value in {_normal(s) for s in legacy_readings(m.get(key))}:
+            pass
+        elif value==_INDEX.sub('',_strip_promo(old)) or value==_strip_promo(old):
+            pass
+        elif key=='artist' and (_strip_promo(old)=='' or artist_identity.is_placeholder(old)):
+            pass
+        else:
+            raise ValueError('原有署名或标题无法逐字验证 · '+key)
+        proofs.add(key)
+    return proofs
+
+
 def _validate(row, item):
     m=json.loads(row['meta'])
-    why=_why(row,m)
+    verified=item.get('verified') is True
+    why=_why(row,m,verified)
     if why:
         raise studio.Conflict(why)
     if _digest(dict(row))!=item.get('stamp'):
         raise studio.Conflict('文件、元数据或歌词版本已变化')
-    if set(item)!={'id','stamp','patch','evidence'} or not isinstance(item['patch'],dict):
+    extra={}
+    if verified:
+        extra['verified']=True
+        if 'catalog' in item:extra['catalog']=item['catalog']
+    if set(item)!={'id','stamp','patch','evidence',*extra} or not isinstance(item['patch'],dict):
         raise ValueError('需要编号、快照、字段和核对依据')
     note=studio.memo(dict(note=item['evidence']))
     if not 2<=len(note)<=180 or _UNSAFE.search(note):
@@ -157,7 +270,16 @@ def _validate(row, item):
     artist,title=_normal(new['artist']),_normal(new['title'])
     swapped=old_artist==title and old_title==artist and artist in stem and title in stem
     bad=blocking(m)
-    proofs=_filename_proof(stem,artist,title,old_artist,old_title,row['kind'])
+    if verified:
+        proofs=_verified_proof(row['path'],m,new,patch,item)
+    else:
+        proofs=_filename_proof(stem,artist,title,old_artist,old_title,row['kind'])
+        if ('title' in patch and old_title!=title and _TRACK.fullmatch(old_title.strip('[]【】 '))):
+            raise ValueError('音轨序号需逐项核对外部曲库')
+        for field in ('artist','title'):
+            if (field in patch and _normal(m.get(field))!=_normal(patch[field])
+                    and legacy_readings(m.get(field))):
+                raise ValueError('旧编码需逐项核对完整文件名和署名')
     for key,value in patch.items():
         old=_normal(m.get(key))
         if key in proofs:continue
@@ -173,7 +295,7 @@ def _validate(row, item):
             if swapped or (old==stem and artist in stem and title in stem):continue
             if old in stem and re.sub(r'^\d{1,3}[.、_ ]+','',old)==_normal(value):continue
         raise ValueError('已有字段存在冲突 · '+key)
-    return dict(id=row['id'],stamp=item['stamp'],patch=patch,evidence=note)
+    return dict(id=row['id'],stamp=item['stamp'],patch=patch,evidence=note,**extra)
 
 
 def _get(db, key):
@@ -263,7 +385,11 @@ def _publish_one(db,batch,item,lyrics):
     before=studio._snapshot(db,studio.one(db,key))
     revision=row['revision']+1
     db.execute('INSERT INTO studio_changes VALUES(?,?,?,?)',(batch,key,revision,studio.pack(before)))
-    studio._apply(db,before,'accept',item['patch'],None,item['evidence'])
+    note=item['evidence']
+    if 'catalog' in item:
+        c=item['catalog']
+        note+=f" · {c['provider']} #{c['record_id']} · {c['duration']}s"
+    studio._apply(db,before,'accept',item['patch'],None,note)
     m=before['meta']
     m['lyric_revision']=_digest([row['ver'],lyrics,m['artist'],m['title'],m['form'],batch])
     before['lyric_status']=m['lyric_status']=lyrics['status']

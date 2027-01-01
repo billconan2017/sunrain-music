@@ -2,7 +2,7 @@
 import {icon as I} from './icons.js'
 import {sceneArt} from './scenes.js?v=113'
 import {createDeck} from './deck.js?v=115'
-import {mount} from './studio.js?v=115'
+import {mount} from './studio.js?v=117'
 import {accounts} from './accounts-ui.js?v=113'
 
 const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)]
@@ -379,7 +379,7 @@ function mark(){
    }
  })
 }
-const navItem=(k,name=titles[k],hash=k)=>`<a href="#${hash}" class="${page===k&&(k!=='list'||hash===location.hash.slice(1))?'here':''}">${I(navs[k]||'ListMusic')}<span>${escape(name)}</span>${k==='likes'?'<small>'+mine.favorites.length+'</small>':''}</a>`
+const navItem=(k,name=titles[k],hash=k)=>`<a href="#${hash}" class="${(page==='artist'?'artists':page)===k&&(k!=='list'||hash===location.hash.slice(1))?'here':''}">${I(navs[k]||'ListMusic')}<span>${escape(name)}</span>${k==='likes'?'<small>'+mine.favorites.length+'</small>':''}</a>`
 function nav(){
  $('#nav').innerHTML=`<h3>音乐库</h3>${['songs','explore','artists','albums','video'].map(k=>navItem(k)).join('')}<h3>我的音乐</h3>${navItem('likes')}${navItem('recent')}
  <h3>我的歌单${iconBtn('Plus','新建歌单','create')}</h3>${mine.lists.map(l=>navItem('list',l.name,'list?id='+l.id)).join('')||'<button class="list-add" data-act="create">'+I('ListPlus',18)+'新建歌单</button>'}`
@@ -463,8 +463,7 @@ const versions=t=>t.version_count>1?`<button class="versions" data-act="detail">
 // exported "单曲 - Title" for every track. Never invent album information.
 const albumKey=name=>String(name||'').normalize('NFKC').trim().toLowerCase().replace(/^单曲\s*[-–—:]\s*/,'')
 // Artist credits can be "A / B", "A、B feat. C", or a long ensemble name.
-// The card still shows the complete name below; the square mark only needs a
-// stable, compact abbreviation instead of always truncating at one character.
+// Use a short monogram and keep the complete credit next to it.
 function artistCore(name){
  let s=String(name||'').normalize('NFKC').trim()
  s=s.split(/\s*(?:&|、|;|；|\/|\+|，|,|\s+(?:feat\.?|ft\.?|with)\s+)/i)[0]||s
@@ -473,18 +472,12 @@ function artistCore(name){
  if([...stripped].length>=2)s=stripped
  return s
 }
-function artistMonogram(name,max=4){
+function artistMonogram(name){
  const s=artistCore(name)
- if(!s)return '?'
- if(/[\u4e00-\u9fff]/.test(s))return [...s].slice(0,max).join('')
- const words=s.split(/\s+/).filter(Boolean)
+ const words=s.split(/\s+/)
  if(words.length>=2&&words.every(w=>/^[A-Za-z0-9.&'-]+$/.test(w)))
-  return words.map(w=>[...w][0]||'').join('').slice(0,3).toUpperCase()
- return [...s].slice(0,max).join('')
-}
-function artistMarkSize(text){
- const n=[...String(text||'')].length
- return n<=2?'n2':n===3?'n3':n===4?'n4':'n5'
+  return words.slice(0,2).map(w=>w[0]).join('').toUpperCase()
+ return ([...s][0]||'?').toUpperCase()
 }
 function recordingFormat(t,detail=false){
  const fmt=t.format?.toUpperCase()||''
@@ -684,16 +677,27 @@ function enjoyCard(){
   <div class="enjoyact"><button class="main-btn" data-act="enjoyStart">${I('Play',15,true)}开启随享模式</button>
    <button class="sub-btn" data-act="enjoyOff" hidden>退出随享</button></div></section>`
 }
-function albumShelf(list){ if(!list?.length)return ''
- return `<section class="shelf"><div class="shelfhead"><h2>精选专辑</h2><button class="link" data-act="up">全部专辑 ${I('ChevronRight',14)}</button></div><div class="rail">`+
-  list.map(a=>{const face=a.cover_id?art(a.cover_id):`<span class="album-art blank" style="--tone:${hue(a.name)}">${escape([...String(a.name).trim()][0]||'?')}</span>`
-   return `<button class="disc" data-open-album="${escape(a.name)}" title="${escape(a.name)}"><span class="discart">${face}<i class="discplay">${I('Play',20,true)}</i></span><b>${escape(a.name)}</b><small>${escape(a.artist||'群星')} · ${a.count} 首${a.year?' · '+escape(a.year):''}</small></button>`}).join('')+'</div></section>'
+function albumCard(a,side=false){
+ const fallback=`<span aria-hidden="true" class="album-art blank" style="--tone:${hue(a.name)}"></span>`
+ const info=[a.year||'',side?'':(a.artist||'群星'),`${a.count} 首`].filter(Boolean).join(' · ')
+ return `<button class="disc" data-open-album="${escape(a.name)}" title="${escape(a.name+' · '+info)}">
+  <span class="discart">${a.cover_id?art(a.cover_id):fallback}</span>
+  <b>${escape(a.name)}</b><small>${escape(info)}</small></button>`
+}
+function artistCard(a,showType=false){
+ const mark=artistMonogram(a.name)
+ const type=showType&&Object.hasOwn(artistTypes,a.artist_type)?artistTypes[a.artist_type]+' · ':''
+ return `<button class="face" data-open-artist="${escape(a.name)}" title="${escape(a.name)}">
+  <span class="faceid" aria-hidden="true" style="--tone:${hue(a.name)}">${escape(mark)}</span>
+  <b>${escape(a.name)}</b><small>${type}${a.count} 首</small></button>`
+}
+function albumShelf(list){
+ if(!list?.length)return ''
+ return `<section class="shelf"><div class="shelfhead"><h2>精选专辑</h2><button class="link" data-act="up">全部专辑 ${I('ChevronRight',14)}</button></div><div class="rail">${list.map(a=>albumCard(a)).join('')}</div></section>`
 }
 function artistShelf(list){
  if(!list?.length)return ''
- return `<section class="shelf"><div class="shelfhead"><h2>个人歌手</h2><button class="link" data-act="upArtists">浏览歌手 ${I('ChevronRight',14)}</button></div><div class="rail">`+
-  list.map(a=>{const label=artistMonogram(a.name);const size=artistMarkSize(label)
-   return `<button class="face" data-open-artist="${escape(a.name)}" title="${escape(a.name)}"><span class="faceid ${size}" style="--tone:${hue(a.name)}">${escape(label)}<i class="faceplay">${I('Play',15,true)}</i></span><b>${escape(a.name)}</b><small>${escape(roles[a.role]||a.role||'歌手')} · ${a.count} 首</small></button>`}).join('')+'</div></section>'
+ return `<section class="shelf"><div class="shelfhead"><h2>个人歌手</h2><button class="link" data-act="upArtists">浏览歌手 ${I('ChevronRight',14)}</button></div><div class="rail">${list.map(a=>artistCard(a)).join('')}</div></section>`
 }
 const skeleton=()=>`<div class="skel" aria-hidden="true"><div class="skhero"></div><div class="skrail">${'<div class="skcard"><i></i><b></b><em></em></div>'.repeat(6)}</div><div class="skrows">${'<div class="skrow"><i></i><b></b><em></em></div>'.repeat(7)}</div></div>`
 const empty=(title,hint)=>`<div class="empty">${I('Headphones',38)}<strong>${escape(title)}</strong><p>${escape(hint)}</p><a href="#songs">查看全部歌曲</a></div>`
@@ -706,25 +710,20 @@ function artistTabs(d){
    `<button data-artist-type="${type}" aria-pressed="${artistType()===type}">${name}${counts[type]!=null?`<small>${Number(counts[type]).toLocaleString('zh-CN')}</small>`:''}</button>`
  ).join('')}</div>${artistType()==='ensemble'?'<p class="artist-hint">包括合唱团、歌舞团、乐团和群星合辑</p>':''}`
 }
+const artistSorts={popular:'知名优先',name:'首字母',count:'收录数'}
+const artistSort=()=>Object.hasOwn(artistSorts,qs.get('sort'))?qs.get('sort'):'popular'
+function sortBar(){
+ const notes={popular:'常见歌手按精选分档，同档按曲库收录数排序',name:'按首字母 A–Z 排列，同字母内知名优先',count:'按当前筛选结果中的曲目数从多到少排列'}
+ return `<div class="artist-order" role="group" aria-label="歌手排序">${Object.entries(artistSorts).map(([key,label])=>
+  `<button data-artist-sort="${key}" aria-pressed="${artistSort()===key}" title="${notes[key]}">${label}</button>`).join('')}</div>`
+}
 function collections(d){
  const isArtist=page==='artists'
  const letters=['',...'ABCDEFGHIJKLMNOPQRSTUVWXYZ','#']
- screen.innerHTML=`<div class="head"><h1>${titles[page]}</h1><small>${d.total} ${isArtist?'项':'张'}</small>
- ${isArtist?'<small class="rank-note">'+I('ListOrdered',16)+'按当前筛选结果中的曲目数从多到少排名</small>':''}</div>
- ${isArtist?artistTabs(d)+'<div class="letters" role="group" aria-label="首字母">'+letters.map(l=>`<button class="${(qs.get('initial')||'')===l?'active':''}" aria-pressed="${(qs.get('initial')||'')===l}" data-initial="${l}">${l||'不限'}</button>`).join('')+'</div>':''}
- <div class="tiles ${page}">${d[page].map((g,i)=>{
-  const special=isArtist&&g.role&&g.role!=='个人'
-  const chars=[...String(g.name).trim()]
-  const monogram=isArtist?artistMonogram(g.name):''
-  const size=isArtist?artistMarkSize(monogram):(chars.length>2?'n3':(chars.length===2?'n2':'n1'))
-  if(isArtist)return `<button class="face" data-open-artist="${escape(g.name)}" title="${escape(g.name)}"${g.role?' data-role="'+escape(g.role)+'"':''}>
-   <span class="faceid ${size}${special?' role':''}" style="--tone:${hue(g.name)}"><span class="artist-rank">#${(d.page-1)*d.limit+i+1}</span>${escape(monogram)}<i class="faceplay">${I('Play',15,true)}</i></span>
-   <b>${escape(g.name)}</b><small>${artistType()==='all'&&Object.hasOwn(artistTypes,g.artist_type)?artistTypes[g.artist_type]+' · ':''}${g.count} 首</small></button>`
-  return '<button class="disc" data-open-album="'+escape(g.name)+'" title="'+escape(g.name)+'">'
-   +'<span class="discart">'+(g.cover_id?art(g.cover_id):`<span class="album-art blank" style="--tone:${hue(g.name)}">${escape(chars[0]||'?')}</span>`)+'<i class="discplay">'+I('Play',20,true)+'</i></span>'
-   +'<b>'+escape(g.name)+'</b><small>'+(g.year?escape(g.year)+' · ':'')+escape(g.artist)+' · '+g.count+' 首</small></button>'
- }).join('')}</div>
- ${d.total?'':isArtist?'<div class="empty"><strong>当前分类没有符合条件的歌手</strong><p>试试其他分类、名称或首字母</p></div>':empty('没有找到结果','试试其他名称或首字母')}
+ screen.innerHTML=`<div class="head"><h1>${titles[page]}</h1><small>${d.total.toLocaleString('zh-CN')} ${isArtist?'位':'张'}</small>${isArtist?sortBar():''}</div>
+ ${isArtist?artistTabs(d)+'<div class="letters" role="group" aria-label="按首字母筛选">'+letters.map(l=>`<button class="${(qs.get('initial')||'')===l?'active':''}" aria-pressed="${(qs.get('initial')||'')===l}" data-initial="${l}">${l||'不限'}</button>`).join('')+'</div>':''}
+ <div class="tiles ${page}">${d[page].map(g=>isArtist?artistCard(g,artistType()==='all'):albumCard(g)).join('')}</div>
+ ${d.total?'':isArtist?'<div class="empty"><strong>当前分类没有符合条件的歌手</strong><p>试试其他分类、名称或首字母</p></div>':empty('没有找到结果','试试其他名称')}
  <div class="pages">${d.page>1?'<button class="sub-btn" data-act="prev">上一页</button>':''}${d.total>d.page*d.limit?'<button class="sub-btn" data-act="morePage">下一页</button>':''}</div>`
 }
 // Mix local recordings deterministically without hiding any entries or inventing metadata.
@@ -751,7 +750,7 @@ function bindDiscovery(details){
   target.dataset.state='busy'
   target.textContent=kind==='albums'?'正在加载精选专辑…':'正在加载个人歌手…'
   try{
-   const result=await catalogData('/api/'+kind+'?limit=12',24000)
+   const result=await catalogData('/api/'+kind+'?limit=12'+(kind==='artists'?'&artist_type=solo&sort=popular&order=desc':''),24000)
    if(n!==renderNo||!target.isConnected)return
    target.innerHTML=show(result[kind])
    target.dataset.state='ready'
@@ -775,7 +774,7 @@ function setFacets(doc){
  sceneCounts=doc?.scenes||Object.fromEntries((facets.scene||[]).map(v=>[v.value,v.count]))
 }
 function songs(){
- const vid=page==='video',sub=qs.get('artist')||qs.get('album')
+ const vid=page==='video',sub=qs.get('album')||qs.get('artist')
  const list=mine.lists.find(l=>l.id===+qs.get('id'))
  const filtered=Object.keys(dims).some(k=>qs.has(k))
  const scene=qs.get('scene')
@@ -852,35 +851,37 @@ async function artistPage(n){
  if(!name){screen.innerHTML=empty('没有选定歌手','请从歌手列表进入');return}
  if(!screen.children.length)screen.innerHTML=skeleton()
  let d
- try{d=await api('/api/artist?'+new URLSearchParams({name,limit:'60'}))}
+ try{d=await catalogData('/api/artist?'+new URLSearchParams({name,limit:'60'}))}
  catch(err){
   if(n!==renderNo)return
   if(err.status===404){screen.innerHTML=empty('曲库里没有这位歌手',name);return}
   throw err
  }
  if(n!==renderNo)return
- tracks=d.tracks
- if(!now)ambient(d.albums?.[0]?.cover_id||d.tracks?.[0]?.id||null,hue(name))
- const mark=artistMonogram(name,4),size=artistMarkSize(mark)
+ tracks=d.tracks.map(t=>({...t,favorite:isFavorite(t)}))
+ const albums=(d.albums||[]).filter(a=>a.name&&a.name!=='未知专辑')
+ if(!now)ambient(albums.find(a=>a.cover_id)?.cover_id||tracks.find(t=>t.cover)?.id||null,hue(name))
  const years=d.years||[]
- const span=years.length?(years[0]===years[1]?years[0]+' 年':years[0]+'–'+years[1]+' 年'):'年代待核实'
+ const span=years.length?(years[0]===years[1]?years[0]+' 年':years[0]+'–'+years[1]+' 年'):''
+ const info=[`${d.count} 首歌曲`,span,d.synced?`${d.synced} 首同步歌词`:''].filter(Boolean)
  const chips=[...(d.genres||[]).filter(g=>g.value!=='__unknown__'&&g.count).slice(0,5).map(g=>`<button class="chip" data-genre="${escape(g.value)}">${escape(g.label)} <small>${g.count}</small></button>`),
   ...(d.decades||[]).filter(g=>g.value!=='__unknown__'&&g.count).slice(0,4).map(g=>`<button class="chip" data-decade="${escape(g.value)}">${escape(g.label)} <small>${g.count}</small></button>`)].join('')
- const rail=(d.albums||[]).slice(0,12).map(a=>`<button class="disc" data-open-album="${escape(a.name)}" title="${escape(a.name)}">
-  <span class="discart">${a.cover_id?art(a.cover_id):`<span class="album-art blank" style="--tone:${hue(a.name)}">${escape([...String(a.name).trim()][0]||'?')}</span>`}<i class="discplay">${I('Play',20,true)}</i></span>
-  <b>${escape(a.name)}</b><small>${a.year?escape(a.year)+' · ':''}${a.count} 首</small></button>`).join('')
- screen.innerHTML=`<section class="ahero">
-  <span class="aface ${size}" style="--tone:${hue(name)}">${escape(mark)}</span>
+ screen.innerHTML=`<section class="ahero" style="--tone:${hue(name)}">
+  <span class="aface" aria-hidden="true">${escape(artistMonogram(name))}</span>
   <div class="abody"><small class="eyebrow">${I('Mic2',14)}${escape(d.role_label||roles[d.role]||'歌手')}</small>
-   <h1>${escape(name)}</h1>
-   <p>${d.count} 首 · ${d.album_count} 张专辑/合辑 · ${escape(span)}${d.synced?' · '+d.synced+' 首同步歌词':''}</p>
-   <div class="herobtns"><button class="main-btn" data-act="all" ${tracks.length?'':'disabled'}>${I('Play',15,true)}播放全部</button>
-    <button class="sub-btn" data-act="shuffle" ${tracks.length?'':'disabled'}>${I('Shuffle',15)}随机播放</button>
-    <button class="sub-btn" data-act="upArtists">${I('ArrowLeft',15)}返回歌手列表</button></div>
-   ${chips?'<div class="achips">'+chips+'</div>':''}</div></section>
- ${rail?`<section class="shelf"><div class="shelfhead"><h2>专辑与合辑</h2><small class="faint">${d.album_count} 张</small></div><div class="rail">${rail}</div></section>`:''}
- <div class="head"><h1>全部曲目</h1><small>${d.count} 首${d.more?' · 显示前 '+tracks.length+' 首':''}</small></div>
- ${tracks.length?`${headings}<div id="songs"></div><div id="loadMore"></div>`:empty('这位歌手暂无可播放曲目','换个歌手或稍后重试')}`
+   <h1>${escape(name)}</h1><p>${escape(info.join(' · '))}</p></div>
+  <div class="herobtns"><button class="main-btn" data-act="all" ${tracks.length?'':'disabled'}>${I('Play',15,true)}${d.more?'播放本页':'播放全部'}</button>
+   <button class="sub-btn" data-act="shuffle" ${tracks.length?'':'disabled'}>${I('Shuffle',15)}随机播放</button>
+   <button class="link" data-act="upArtists">${I('ArrowLeft',15)}歌手列表</button></div>
+  ${chips?'<div class="achips">'+chips+'</div>':''}</section>
+ <div class="artist-catalog">
+  <section class="artist-songs"><div class="shelfhead"><h2>${d.more?'曲目':'全部曲目'}</h2>
+   ${d.more?`<button class="link" data-act="fullArtist">全部 ${d.count} 首 ${I('ChevronRight',14)}</button>`:''}</div>
+   ${tracks.length?`${headings}<div id="songs"></div><div id="loadMore"></div>`:empty('这位歌手暂无可播放曲目','换个歌手或稍后重试')}</section>
+  ${albums.length?`<aside class="artist-albums"><div class="shelfhead"><h2>专辑与合辑</h2><small class="faint">${albums.length} 张</small></div>
+   <div class="tiles albums">${albums.slice(0,12).map(a=>albumCard(a,true)).join('')}</div>
+   ${albums.length>12?`<button class="link" data-act="allAlbums">查看全部专辑 ${I('ChevronRight',14)}</button>`:''}</aside>`:''}
+ </div>`
  document.title=name+' · '+brandName
  if(tracks.length){
   visible=[];appendRows()
@@ -915,7 +916,7 @@ async function render(restore=false){
  queuePage=queuePages=1;queuePlan=null;total=0
  document.title=(titles[page]||'歌单')+' · '+brandName
  input.value=qs.get('q')||''
- input.placeholder=page==='artists'?'搜索歌手、乐队与团体':page==='video'?'搜索 MV、歌手、专辑':'搜索歌曲、歌手、专辑'
+ input.placeholder=page==='artists'?'搜索歌手、乐队与团体':page==='albums'?'搜索专辑、歌手':page==='video'?'搜索 MV、歌手、专辑':'搜索歌曲、歌手、专辑'
  $('.finder').hidden=page==='studio'
  screen.className=page==='studio'?'manage':''
  const y=restore?(cacheScroll.get(active)??scrollY):0
@@ -935,8 +936,10 @@ async function render(restore=false){
    dispose=mount(screen,{api,refresh:()=>{clearCatalog();deck.reconcile().catch(()=>toast('播放列表更新失败，请刷新网页'))},pausePlayback:()=>deck.pause(),toast,accounts:openAccounts,play,trackId:qs.get('edit')})
   }else if(page==='artists'||page==='albums'){
    const p=new URLSearchParams(qs);p.set('page',p.get('p')||1);p.delete('p');p.set('limit',48)
-   if(page==='artists'){p.set('artist_type',artistType());p.set('sort','count');p.set('order','desc')}
-   const d=await api('/api/'+page+'?'+p);if(n!==renderNo)return
+   if(page==='artists'){p.set('artist_type',artistType());p.set('sort',artistSort());p.set('order',artistSort()==='name'?'asc':'desc')}
+   p.sort()
+   const path='/api/'+page+'?'+p
+   const d=await (p.has('q')||p.has('favorite')?api(path):catalogData(path,24000));if(n!==renderNo)return
    collections(d)
   }else if(page==='artist'){
    await artistPage(n)
@@ -995,25 +998,29 @@ screen.addEventListener('click',async e=>{
   }
   if(d.source!==undefined)return change('source',d.source)
   if(d.axis)return goto('songs',{[d.axis]:d.value})
-  if(d.genre)return goto('songs',{genre:d.genre})
-  if(d.decade)return goto('songs',{decade:d.decade})
+  const scoped=page==='artist'?{artist:qs.get('name')}:{}
+  if(d.genre)return goto('songs',{...scoped,genre:d.genre})
+  if(d.decade)return goto('songs',{...scoped,decade:d.decade})
+  if(a==='fullArtist')return goto('songs',scoped)
+  if(a==='allAlbums')return goto('albums',scoped)
   if(a==='leaveScene')return change('scene','')
   if(d.group)return goto(page==='albums'?'songs':'artist',{[page==='albums'?'album':'name']:d.group})
-  if(d.artistType||d.initial!=null){
+  if(d.artistType||d.artistSort||d.initial!=null){
    const p=new URLSearchParams(qs),term=input.value.trim()
    p.delete('p')
    if(term)p.set('q',term);else p.delete('q')
    if(d.artistType)p.set('artist_type',d.artistType)
+   else if(d.artistSort)p.set('sort',d.artistSort)
    else if(d.initial)p.set('initial',d.initial);else p.delete('initial')
    return goto('artists',p)
   }
   if(d.drop){const p=new URLSearchParams(qs);p.delete('p');p.delete(d.drop,d.value);return goto(page,p)}
   if(a==='prev'||a==='morePage')return change('p',+(qs.get('p')||1)+(a==='prev'?-1:1))
-  if(a==='up')return goto(qs.get('artist')?'artists':'albums')
+  if(a==='up')return qs.get('artist')&&page==='songs'?goto('artist',{name:qs.get('artist')}):goto(qs.get('artist')?'artists':'albums')
   if(a==='upArtists')return goto('artists',page==='artist'?qs.get('from')||'':'')
   if(a==='heroPlay'){const t=heroPool()[heroIndex%Math.max(1,heroPool().length)];if(t)return act('play',t);return}
   if(a==='another'){heroIndex++;$('.hero').outerHTML=heroBlock();return}
-  if(d.openAlbum)return goto('songs',{album:d.openAlbum})
+  if(d.openAlbum)return goto('songs',{...scoped,album:d.openAlbum})
   if(d.openArtist)return goto('artist',{name:d.openArtist,...(page==='artists'?{from:qs.toString()}:{})})
   if(a==='filter'){
    if(!facets.form){

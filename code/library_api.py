@@ -52,7 +52,7 @@ LANG_CODES = {'zh': 'zh', 'zho': 'zh', 'chi': 'zh', '中文': 'zh', '国语': 'c
               '韩语': 'ko', 'eng': 'en', '英语': 'en', '无语言内容': 'zxx',
               'fra': 'fr', 'deu': 'de', 'spa': 'es', 'und': '', 'unknown': ''}
 FACETS = ('source', 'form', 'version', 'lang', 'decade', 'genre', 'tag', 'filter', 'scene')
-SORTS = {'default', 'title', 'artist', 'album', 'year', 'duration', 'name', 'count'}
+SORTS = {'default', 'title', 'artist', 'album', 'year', 'duration', 'name', 'count', 'popular'}
 PARAMS = set(FACETS) | {'compact','artist_type','mv_lang','ids','tab', 'q', 'artist', 'album', 'year_from', 'year_to', 'sort',
                         'order', 'favorite', 'page', 'limit', 'id', 'work_id', 'initial'}
 ID = re.compile('[a-f0-9]{24}')

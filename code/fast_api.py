@@ -4,10 +4,39 @@ from collections import Counter
 from contextlib import closing
 from aiohttp import web
 from libdb import connect
-import artist_sections,mv_sections
+import artist_sections,mv_sections,browse_cache
 from artist_identity import initial, artist_label, for_listener
 from library_api import (Query, ID, UNKNOWN, FACETS, ROLE_LABELS, EXPLORE_AXES,
     number, facet_rows)
+
+
+# Editorial tiers for browsing, not an online play chart. Within each tier
+# order by the number of tracks in this library, then stable spelling.
+_STANDARD = """周杰伦 陈奕迅 林俊杰 刘德华 张学友 王菲 孙燕姿 邓丽君 Beyond 五月天 周华健 蔡依林 张国荣 林忆莲
+张惠妹 许嵩 薛之谦 梁静茹 谢霆锋 陈慧娴 S.H.E 邓紫棋 G.E.M. 凤凰传奇 陶喆 王力宏 张信哲 任贤齐
+伍佰 吴克群 李宗盛 罗大佑 朴树 汪峰 许巍 周深 毛不易 李荣浩 王杰 齐秦 张韶涵 刀郎
+郭富城 黎明 梅艳芳 张宇 那英 谭咏麟 容祖儿 黄家驹 蔡琴 莫文蔚 郑秀文 费玉清 张雨生 林志炫
+周传雄 刘若英 周笔畅 林宥嘉 萧敬腾 汪苏泷 张靓颖 徐佳莹 张碧晨 杨千嬅 张杰 光良 郑钧 陈小春
+古巨基 陈晓东 童安格 王心凌 梁咏琪 潘玮柏 李健 徐小凤 张敬轩 小虎队 苏打绿 Twins F.I.R. 飞儿乐团
+逃跑计划 陈绮贞 蔡健雅 田馥甄 杨宗纬 李克勤 张震岳 张柏芝 陈百强 林子祥 叶倩文 黄凯芹 黄品源 刘欢
+孟庭苇 黄莺莺 费翔 韩红 孙楠 杨坤 韩宝仪 凤飞飞 田震 东来东往 郑源 庾澄庆 许冠杰 郑中基
+杜德伟 潘美辰 阿杜 陈慧琳 王铮亮 许茹芸 黄绮珊 蔡徐坤 张含韵 郑智化 谢安琪 冯提莫 大张伟 高进
+范玮琪 陈楚生 李玟 金海心 梁博 许飞 谭维维 张清芳 杨丞琳 齐豫 欧阳菲菲 郁可唯 赵雷 陈粒
+许美静 徐良 汪明荃 李玉刚 李宇春 袁娅维 吴青峰 徐誉滕 金志文 海来阿木 程响 胡彦斌 黄小琥 梁汉文
+邰正宵 戴佩妮 崔健 黄贯中 苏有朋 汤宝如 黄安 黄龄 萧亚轩 周蕙 郭静 孙悦 伍思凯 郑伊健
+戴荃 阿桑 杨钰莹 张远 韩磊 赵传 曹格 信乐团 许绍洋 任素汐 水木年华 动力火车 筷子兄弟 南拳妈妈
+纵贯线 冷漠 告五人 草蜢 黑豹乐队 新裤子 许靖韵 周柏豪 周兴哲 腾格尔 张明敏 成龙 Adele Beyoncé
+Madonna Rihanna Eminem Coldplay Queen Westlife Linkin_Park Michael_Jackson Taylor_Swift Bruno_Mars Lady_Gaga Justin_Bieber The_Beatles Maroon_5
+Ed_Sheeran Jay_Chou Celine_Dion Britney_Spears Whitney_Houston Avril_Lavigne Backstreet_Boys ABBA BTS BLACKPINK BigBang 久石让 坂本龙一 宇多田光
+中岛美雪 滨崎步 米津玄师 泽野弘之 ZARD Enya Bandari Yanni Richard_Clayderman Kenny_G"""
+_TOP = """周杰伦 陈奕迅 林俊杰 刘德华 张学友 王菲 孙燕姿 邓丽君 Beyond 五月天 周华健 蔡依林 张国荣 张惠妹
+许嵩 薛之谦 梁静茹 S.H.E 邓紫棋 G.E.M._邓紫棋 凤凰传奇 陶喆 王力宏 吴克群 张信哲 任贤齐 伍佰 李宗盛
+朴树 王心凌 张韶涵 刀郎 周深 毛不易 李荣浩 Michael_Jackson Taylor_Swift Adele"""
+def _rank_key(name):
+    return ''.join(ch for ch in name.casefold() if ch.isalnum())
+_TIERS={_rank_key(word):tier for tier,words in [(1,_STANDARD),(2,_TOP)] for word in words.split()}
+def artist_tier(name):
+    return _TIERS.get(_rank_key(name),0)
 
 def marks(seq):return ','.join('?' for _ in seq)
 def val(db,sql,args=()):return db.execute(sql,args).fetchone()[0]
@@ -91,7 +120,15 @@ def groups(c,q,user,kind,artist_type='solo'):
                     '' role,CASE WHEN min(nullif(s.year,0))=max(s.year) THEN cast(max(s.year) as text) ELSE '' END year"""
         sql+=""",count(*) count,coalesce(min(CASE WHEN s.cover THEN s.id END),'') cover_id
             FROM xb_song s WHERE """+wh+" AND s.album<>'' GROUP BY s.album"
-    if q.sort in ('count','default'):order='count '+('asc' if q.order=='asc' else 'desc')+',name'
+    if kind=='artists' and q.sort in ('popular','name'):
+        c.create_function('xb_known',1,artist_tier,deterministic=True)
+        order=('xb_known(name) '+('asc' if q.sort=='popular' and q.order=='asc' else 'desc')+
+               ',count DESC,name COLLATE NOCASE,name')
+        if q.sort=='name':
+            order="initial='#',initial "+('DESC' if q.order=='desc' else 'ASC')+','+order
+    elif q.sort=='popular':
+        raise web.HTTPBadRequest()
+    elif q.sort in ('count','default'):order='count '+('asc' if q.order=='asc' else 'desc')+',name'
     elif q.sort=='year':order="year='',year "+('desc' if q.order=='desc' else 'asc')+',name'
     else:order="initial='#',initial,name collate nocase "+('desc' if q.order=='desc' else 'asc')
     if kind=='artists':
@@ -170,7 +207,7 @@ def artist(c,req):
         coalesce(min(CASE WHEN s.cover THEN s.id END),'') cover_id"""+base+' GROUP BY s.album ORDER BY year DESC,count DESC',args)]
     rows=c.execute('SELECT s.*'+base+' ORDER BY s.year DESC,s.title LIMIT ?',args+[lim])
     counts={k:Counter() for k in ('genre','decade','lang')}
-    for axis,v,num in c.execute("""SELECT f.axis,f.value,count(*) FROM xb_artist_members a JOIN facet_member f ON a.id=f.id
+    for axis,v,num in c.execute("""SELECT f.axis,f.value,count(*) FROM xb_artist_members a CROSS JOIN facet_member f ON a.id=f.id
           WHERE a.name=? AND a.tab=? AND f.tab=a.tab AND f.axis IN ('genre','decade','lang') GROUP BY f.axis,f.value""",args):counts[axis][v]=num
     return dict(name=name,artist_type=section,role=role,role_label=artist_sections.LABELS.get(section,ROLE_LABELS.get(role,role)),count=n,album_count=len(albums),synced=sync,covers=covers,
         years=[lo,hi] if lo else [],genres=facet_rows('genre',counts['genre']),decades=facet_rows('decade',counts['decade']),
@@ -234,7 +271,7 @@ def attach(app,db,guard=None):
     artist_sections.setup(db)
     db.execute('CREATE INDEX IF NOT EXISTS xb_av_identity ON xb_song(tab,title,artist)')
     sem=asyncio.Semaphore(3)
-    cards={};locks={}
+    pages=browse_cache.Pages()
     def read(req,res):
         with closing(connect(True)) as c:
             c.execute('PRAGMA temp_store=FILE')
@@ -243,18 +280,23 @@ def attach(app,db,guard=None):
     def endpoint(res):
         async def get(req):
             if guard:guard()
-            # Only shared, published summaries. No favorites or personalized data in this cache.
-            key=shared_summary_key(res,req.query)
+            key=shared_summary_key(res,req.query) or browse_cache.shareable(res,req.query)
             if not key:
                 async with sem:return web.json_response(await asyncio.to_thread(read,req,res))
-            async with locks.setdefault(key,asyncio.Lock()):
-                if key not in cards or cards[key][0]<=time.monotonic():
-                    async with sem:
-                        result=await asyncio.to_thread(read,req,res)
-                    cards[key]=(time.monotonic()+20,{k:v for k,v in result.items() if k!='user'})
-                doc=dict(cards[key][1])
-                if res!='stats':doc['user']=req['user']
-                return web.json_response(doc)
+            # Manual edits invalidate browse pages. Additive import batches use the short TTL.
+            batch=db.execute("SELECT batch FROM studio_batches WHERE actor<>'AI 曲库核对' OR action<>'accept' ORDER BY rowid DESC LIMIT 1").fetchone() if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='studio_batches'").fetchone() else None
+            key=(batch[0] if batch else '',*key)
+            async with pages.stripes[hash(key)%len(pages.stripes)]:
+                page,source=await pages.get(key)
+                if page is not None:
+                    doc=browse_cache.personalize(db,page,res,req['user'])
+                    if doc is not None:
+                        return web.json_response(doc,headers={'X-Browse-Cache':source})
+                async with sem:
+                    doc=await asyncio.to_thread(read,req,res)
+                await pages.save(key,doc)
+                return web.json_response(doc,headers={'X-Browse-Cache':'sqlite'})
         return get
     for res in ('tracks','queue','facets','artists','albums','works','artist','explore','stats','enjoy','genres'):
         app.router.add_get('/api/'+res,endpoint(res))
