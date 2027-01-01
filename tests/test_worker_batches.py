@@ -77,8 +77,8 @@ class Batches(unittest.TestCase):
         self.assertEqual(self.c.execute('SELECT error FROM xb_failed').fetchone()[0],'manual')
 
     def test_retry_fairness(self):
-        net=object.__new__(online.Online)
-        net.c=self.c;net.fresh=0
+        net=online.Online(self.c)
+        self.addCleanup(net.pool.shutdown)
         with self.c:
             self.c.executemany("INSERT INTO xb_remote(id,kind,status,priority,due) VALUES(?,'cover',?,?,?)",
                 [('cold','pending',20,0),('old','retry',20,0),('later','retry',20,4000000000)])

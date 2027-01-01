@@ -145,7 +145,7 @@ def second_pass(c):
         queue.append((pos,key,kind,status_,before))
     with c:
         c.executemany("""UPDATE xb_remote SET status='pending',reason='second_opinion',due=0,
-            priority=20 WHERE rowid=? AND id=? AND kind=? AND status=? AND ts<?""",queue)
+            priority=15 WHERE rowid=? AND id=? AND kind=? AND status=? AND ts<?""",queue)
         put(c,assets_v3_started=before)
         if rows:put(c,assets_v3_cursor=rows[-1][0])
         if len(rows)<32:put(c,assets_v3=1)
@@ -267,7 +267,7 @@ class Online:
             listen_order.load_corrections(c)
         self.c=c;self.fetch=Fetch(check)
         self.pool=concurrent.futures.ThreadPoolExecutor(max_workers=2,thread_name_prefix='text-art')
-        self.future=None;self.next=0;self.fresh=0
+        self.future=None;self.next=0;self.fresh=0;self.primary=0
         self.extra=None
         self.wakeup=threading.Event()
     def wait(self):
@@ -280,16 +280,32 @@ class Online:
         params=('cover' if 'lyrics' in blocked else 'lyrics',) if blocked else ()
         if exclude is not None:
             where+=' AND id<>?';params+= (exclude,)
-        pending=self.c.execute("SELECT id,kind,attempts,priority FROM xb_remote WHERE status='pending'"
-                               +where+" ORDER BY priority DESC,due,rowid LIMIT 1",params).fetchone()
+        def head(extra=''):
+            return self.c.execute("SELECT id,kind,attempts,priority,reason FROM xb_remote WHERE status='pending'"
+                                  +extra+where+" ORDER BY priority DESC,due,rowid LIMIT 1",params).fetchone()
+        pending=head()
+        if pending and pending[3]==20 and pending[4]=='second_opinion':
+            # Earlier deployments put all old misses ahead of every untried song.
+            # Move only the queued background rechecks. Never lower a play request.
+            with self.c:
+                self.c.execute("""UPDATE xb_remote SET priority=15
+                        WHERE status='pending' AND priority=20 AND reason='second_opinion'""")
+            pending=head()
         # Leave a slot for the oldest due job even under sustained foreground demand.
         if not pending or self.fresh>=(8 if pending[3]>=90 else 3):
-            retry=self.c.execute("SELECT id,kind,attempts FROM xb_remote WHERE status='retry' AND due<=?"
+            retry=self.c.execute("SELECT id,kind,attempts,reason FROM xb_remote WHERE status='retry' AND due<=?"
                                  +where+" ORDER BY due,rowid LIMIT 1",(int(time.time()),*params)).fetchone()
-            if retry:
+            # A throttled fallback for artwork must not take every fourth slot.
+            if retry and (not pending or self.fresh>=8 or not (retry[1]=='cover' and
+                          (retry[3] or '').startswith('MusicBrainz'))):
                 self.fresh=0
-                return retry
+                return retry[:3]
         if pending:
+            if 15<pending[3]<90:
+                if self.primary>=4:
+                    pending=head(' AND priority=15') or pending
+                    self.primary=0
+                if pending[3]>15:self.primary+=1
             self.fresh=min(8,self.fresh+1)
             return pending[:3]
     def seed(self):

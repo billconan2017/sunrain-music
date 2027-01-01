@@ -61,6 +61,34 @@ class QueueTest(unittest.TestCase):
         self.c.execute("DELETE FROM xb_remote WHERE id='ready'")
         self.assertIsNone(self.net.next_job({'lyrics'}))
 
+    def test_second_opinion_backlog_cannot_starve_new_songs(self):
+        self.job('old')
+        self.job('ordinary')
+        self.job('photo','cover')
+        with self.c:
+            self.c.execute("UPDATE xb_remote SET reason='second_opinion' WHERE id='old'")
+        self.assertEqual([self.net.next_job()[0] for _ in range(5)], ['ordinary']*4+['old'])
+        self.net.primary=4
+        self.assertEqual(self.net.next_job(exclude='old')[0], 'ordinary')
+        self.net.primary=4
+        self.assertEqual(self.net.next_job({'lyrics'})[0],'photo')
+        with self.c:
+            self.c.execute("UPDATE xb_remote SET priority=100 WHERE id='old'")
+        self.assertEqual(self.net.next_job()[0],'old')
+        self.assertEqual(self.c.execute("SELECT priority FROM xb_remote WHERE id='old'").fetchone()[0],100)
+        with self.c:
+            self.c.execute("DELETE FROM xb_remote WHERE id!='old'")
+            self.c.execute("UPDATE xb_remote SET priority=15 WHERE id='old'")
+        self.assertEqual(self.net.next_job()[0],'old')
+
+    def test_throttled_artwork_retries_use_fewer_slots(self):
+        self.job('pending')
+        self.job('art','cover','retry')
+        with self.c:
+            self.c.execute("UPDATE xb_remote SET reason='MusicBrainz HTTP 503' WHERE id='art'")
+        self.assertEqual([self.net.next_job()[0] for _ in range(9)],['pending']*8+['art'])
+        self.assertEqual(self.net.next_job({'lyrics'})[0],'art')
+
     def test_cover_warning_does_not_label_lyrics_as_failed(self):
         self.job('image','cover','retry')
         with self.c:
