@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Private library identities and personal collections, isolated from the Navidrome account DB."""
+import asyncio
+import hashlib
+import hmac
+import json
+import secrets
+import sqlite3
+import time
+from aiohttp import web
+from accounts import USERNAME, Registrations, RegistrationError
+
+
+def error(status, message):
+    return web.json_response({'error': message}, status=status)
+
+
+def require_admin(req):
+    if not req['admin']:
+        raise web.HTTPForbidden()
+
+
+def derive(password, salt):
+    return hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), 400000).hex()
+
+
+class ListenerStore:
+    def __init__(self, db, config, store):
+        self.db = db
+        self.registrations = Registrations(store)
+        self.roles = {}
+        db.executescript("""
+          CREATE TABLE IF NOT EXISTS listeners(
+            user TEXT PRIMARY KEY COLLATE NOCASE, salt TEXT NOT NULL, digest TEXT NOT NULL,
+            admin INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+            revision INTEGER NOT NULL DEFAULT 1);
+          CREATE TABLE IF NOT EXISTS favorites(user TEXT,id TEXT,PRIMARY KEY(user,id));
+          CREATE TABLE IF NOT EXISTS history(user TEXT,id TEXT,at INTEGER,PRIMARY KEY(user,id));
+          CREATE TABLE IF NOT EXISTS lists(
+            list_id INTEGER PRIMARY KEY, owner TEXT,name TEXT, UNIQUE(owner,name));
+          CREATE TABLE IF NOT EXISTS list_tracks(
+            list_id INTEGER,track TEXT,PRIMARY KEY(list_id,track));
+        """)
+        with db:
+            auth = json.loads((config/'owner.json').read_text('utf8'))
+            user = auth['username']
+            if not USERNAME.fullmatch(user):
+                raise RuntimeError('Malformed administrator name')
+            row = db.execute("SELECT user FROM listeners WHERE admin=1").fetchone()
+            if row and row[0] != user:
+                raise RuntimeError('Administrator does not belong to this database')
+            if not row:
+                db.execute("INSERT INTO listeners(user,salt,digest,admin) VALUES(?,?,?,1)",
+                           (user, auth['salt'], auth['digest']))
+        self.refresh_accounts()
+
+    def refresh_accounts(self):
+        self.roles = {r['user']: (bool(r['admin']), r['revision']) for r in self.db.execute(
+            'SELECT * FROM listeners WHERE enabled=1')}
+
+    async def verify(self, username, password):
+        if not isinstance(username,str) or not USERNAME.fullmatch(username):
+            raise web.HTTPUnauthorized()
+        row = self.db.execute('SELECT * FROM listeners WHERE user=? COLLATE BINARY',(username,)).fetchone()
+        digest = await asyncio.to_thread(derive, password, row['salt'] if row else '00'*16)
+        if not (row and hmac.compare_digest(digest, row['digest']) and row['enabled']
+                and self.roles.get(username) == (bool(row['admin']),row['revision'])):
+            raise web.HTTPUnauthorized()
+
+    async def users(self, req):
+        require_admin(req)
+        pending = await asyncio.to_thread(self.registrations._list)
+        users = [dict(r) for r in self.db.execute(
+            'SELECT user,admin,enabled FROM listeners ORDER BY admin DESC,user')]
+        return web.json_response(dict(users=users,pending=pending))
+
+    async def register(self, req):
+        try:
+            return web.json_response(await self.registrations.submit(req))
+        except RegistrationError as exc:
+            return error(exc.status,exc.message)
+
+    async def account(self, req):
+        require_admin(req)
+        body = req['body']
+        action, name = body.get('action'), body.get('username')
+        if not isinstance(name,str) or not USERNAME.fullmatch(name):
+            return error(400, '用户名应为 3 至 32 位汉字、字母或数字，首位以外可用 _.-')
+        key = body.get('request')
+        async with self.registrations.decisions:
+            if key is not None:
+                if type(key) is not int or key<=0 or key>10**18 or action not in ('reject','add'):
+                    raise web.HTTPBadRequest()
+                try:
+                    if name != await asyncio.to_thread(self.registrations._lookup,key):
+                        raise web.HTTPConflict()
+                except RegistrationError as exc:
+                    return error(exc.status,exc.message)
+            if action in ('add','reset'):
+                password = body.get('password')
+                if not isinstance(password,str) or not 12<=len(password)<=128 or not password.strip():
+                    return error(400,'请设置 12 至 128 位的独立密码')
+                salt = secrets.token_hex(16)
+                value = await asyncio.to_thread(derive,password,salt)
+            db = self.db
+            try:
+                with db:
+                    if action=='add':
+                        db.execute('INSERT INTO listeners(user,salt,digest) VALUES (?,?,?)',(name,salt,value))
+                    elif action in ('disable','enable','reset'):
+                        row=db.execute('SELECT user FROM listeners WHERE user=? AND admin=0',(name,)).fetchone()
+                        if not row or row[0]=='lab':
+                            return error(403,'保留预设测试账号')
+                        if action=='reset':
+                            db.execute('UPDATE listeners SET salt=?,digest=?,revision=revision+1 WHERE user=?',
+                                       (salt,value,name))
+                        else:
+                            db.execute('UPDATE listeners SET enabled=?,revision=revision+1 WHERE user=?',
+                                       (int(action=='enable'),name))
+                    elif action!='reject' or key is None:
+                        raise web.HTTPBadRequest()
+                    db.execute('INSERT INTO audit(ts,event,info) VALUES(?,?,?)',
+                               (int(time.time()),'user_'+action,json.dumps([req['user'],name])))
+            except sqlite3.IntegrityError:
+                return error(409,'这个用户名已被使用')
+            self.refresh_accounts()
+            if key is not None:
+                await asyncio.to_thread(self.registrations._remove,key)
+        return web.json_response(dict(ok=True))
+
+    async def mine(self, req):
+        user, db = req['user'],self.db
+        if req.method=='POST':
+            body=req['body']
+            action, key, target = body.get('action'), body.get('id'), body.get('list')
+            with db:
+                if action=='new':
+                    name=body.get('name')
+                    if not isinstance(name,str) or not 1<=len(name.strip())<=48:
+                        return error(400,'歌单名需为 1 至 48 个字')
+                    db.execute('INSERT OR IGNORE INTO lists(owner,name) VALUES(?,?)',(user,name.strip()))
+                    target=db.execute('SELECT list_id FROM lists WHERE owner=? AND name=?',(user,name.strip())).fetchone()[0]
+                if action!='new' or key is not None:
+                    if not isinstance(key,str) or not db.execute(
+                        "SELECT 1 FROM tracks WHERE id=? AND tab='audio'",(key,)).fetchone():
+                        raise web.HTTPNotFound()
+                    if action=='played':
+                        db.execute('INSERT OR REPLACE INTO history VALUES(?,?,?)',(user,key,time.time_ns()))
+                        return web.json_response(dict(ok=True))
+                    elif action=='favorite' and type(body.get('enabled')) is bool:
+                        db.execute('INSERT OR IGNORE INTO favorites VALUES(?,?)' if body['enabled']
+                                   else 'DELETE FROM favorites WHERE user=? AND id=?',(user,key))
+                    elif action in ('new','add','remove'):
+                        if type(target) is not int or not 0<target<10**18 or not db.execute(
+                          'SELECT 1 FROM lists WHERE owner=? AND list_id=?',(user,target)).fetchone():
+                            raise web.HTTPNotFound()
+                        db.execute('DELETE FROM list_tracks WHERE list_id=? AND track=?' if action=='remove'
+                                   else 'INSERT OR IGNORE INTO list_tracks VALUES(?,?)',(target,key))
+                    else:
+                        raise web.HTTPBadRequest()
+        fav=[r[0] for r in db.execute('SELECT id FROM favorites WHERE user=? ORDER BY rowid DESC',(user,))]
+        recent=[r[0] for r in db.execute('SELECT id FROM history WHERE user=? ORDER BY at DESC LIMIT 200',(user,))]
+        lists=[dict(id=n,name=name,ids=[r[0] for r in db.execute(
+               'SELECT track FROM list_tracks WHERE list_id=? ORDER BY rowid',(n,))])
+               for n,name in db.execute('SELECT list_id,name FROM lists WHERE owner=? ORDER BY list_id',(user,))]
+        return web.json_response(dict(favorites=fav,recent=recent,lists=lists))
+
+    def attach(self, app):
+        app.router.add_get('/api/users', self.users)
+        app.router.add_post('/api/users', self.account)
+        app.router.add_post('/api/register', self.register)
+        app.router.add_get('/api/mine', self.mine)
+        app.router.add_post('/api/mine', self.mine)

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="night">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111216"><meta name="color-scheme" content="dark">
+<title>曦宝music · Xibao Music</title>
+<meta name="application-name" content="曦宝music">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='11' fill='%23a5edcb'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/listen.css?v=114">
+<link rel="stylesheet" href="/deck.css?v=113">
+<link rel="stylesheet" href="/studio.css?v=113">
+<script type="module" src="/sunrain.js?v=114"></script>
+</head>
+<body>
+<main id="auth" hidden>
+ <div class="poster"><div class="poster-logo logo"></div><div id="posterArt"></div>
+ <div class="slogan"><small lang="en">Xibao Music</small><strong>听见你的收藏</strong></div></div>
+ <form id="signin">
+   <div class="compact-logo logo"></div><h1>登录音乐库</h1>
+   <label>用户名<input id="username" autocomplete="username" maxlength="32" placeholder="输入账号" required></label>
+   <label id="pw">密码<input id="password" autocomplete="current-password" type="password" maxlength="160" placeholder="输入密码" required></label>
+   <p id="message" role="status"></p>
+   <button id="loginButton" class="main-btn">登录</button>
+   <button id="apply" type="button" class="link">申请听众账号</button>
+ </form>
+</main>
+<div id="shell" hidden>
+ <div id="veil" hidden></div>
+ <aside id="side">
+  <a href="#songs" class="logo" aria-label="曦宝music 首页"></a>
+  <nav id="nav" aria-label="音乐库导航"></nav>
+  <div id="sideFoot"></div>
+ </aside>
+ <div id="space">
+  <header id="top">
+   <button id="menu" class="i-btn" aria-label="展开导航"></button>
+   <div class="arrows"><button id="back" class="i-btn" aria-label="返回"></button><button id="forward" class="i-btn" aria-label="前进"></button></div>
+   <label class="finder"><span></span><input id="query" maxlength="160" type="search" placeholder="搜索歌曲、歌手、专辑" autocomplete="off" aria-label="搜索曲库"><kbd>Ctrl K</kbd></label>
+   <button id="userBtn" aria-haspopup="dialog"></button>
+  </header>
+  <main id="screen"></main>
+ </div>
+ <nav id="mobileNav" aria-label="主导航"></nav>
+</div>
+<div id="deck"></div>
+<dialog id="sheet"></dialog>
+<div id="snack" role="status" hidden></div>
+</body></html>
+

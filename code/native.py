@@ -1,0 +1,521 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Android 0.5.0 adapter for the isolated LAN library.
+
+Call from the host-checked app only, with access logging disabled. The Android
+app puts short-lived opaque credentials in /rest/ query strings. These are
+not Navidrome credentials. The original mode remains entirely read-only. The
+Studio adapter can change private favorites and submit reports in a test DB.
+It cannot write public tags, approve submissions or change the media.
+"""
+import ipaddress
+import json
+import math
+import re
+import secrets
+import time
+import unicodedata
+from bisect import bisect_right
+
+_TTL = 6*3600
+_VIDEO_PREFIX = '56696430'  # Android expects exactly 32 hexadecimal digits.
+_ID = re.compile('[0-9a-f]{24}')
+_TOKEN = re.compile('[0-9a-f]{64}')
+_HEADERS = {'Cache-Control':'private, no-store', 'Referrer-Policy':'no-referrer',
+            'X-Content-Type-Options':'nosniff'}
+_FIRST = (0xb0a1,0xb0c5,0xb2c1,0xb4ee,0xb6ea,0xb7a2,0xb8c1,0xb9fe,0xbbf7,
+          0xbfa6,0xc0ac,0xc2e8,0xc4c3,0xc5b6,0xc5be,0xc6da,0xc8bb,0xc8f6,
+          0xcbfa,0xcdda,0xcef4,0xd1b9,0xd4d1)
+
+
+def _initial(name):
+    # Same GB2312 first-level ordering as service/song_browser.py.
+    c = unicodedata.normalize('NFKD',name or '#')[0].upper()
+    if len(c)==1 and 'A'<=c<='Z':
+        return c
+    try:
+        n=int.from_bytes(c.encode('gb2312'),'big')
+    except UnicodeError:
+        return '#'
+    return 'ABCDEFGHJKLMNOPQRSTWXYZ'[bisect_right(_FIRST,n)-1] if 0xb0a1<=n<=0xd7f9 else '#'
+
+
+def _norm(text):
+    return ' '.join(unicodedata.normalize('NFKC',text).lower().split())
+
+
+def _local(addr):
+    try:
+        ip=ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    ip = getattr(ip, 'ipv4_mapped', None) or ip
+    if ip.is_loopback:
+        return True
+    if ip.version == 6:
+        return int(ip) >> 121 == 0x7e
+    a,b,*_ = ip.packed
+    return a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
+
+
+class _Sessions:
+    """Independently issued REST and web handles with a shared lifetime."""
+    def __init__(self):
+        self.alive={}
+
+    def issue(self,user,addr):
+        now=time.monotonic()
+        for token, row in list(self.alive.items()):
+            if now>=row[0]:
+                self.alive.pop(token,None)
+        while len(self.alive)>=48:
+            self.alive.pop(next(iter(self.alive)))
+        salt,rest,bearer=secrets.token_hex(16),secrets.token_hex(32),secrets.token_hex(32)
+        self.alive[rest]=(now+_TTL,user,addr,salt,bearer)
+        return dict(username=user,subsonicSalt=salt,subsonicToken=rest,token=bearer)
+
+    def lookup(self,req,rest):
+        row=None
+        if rest:
+            token=req.query.get('t','')
+            if _TOKEN.fullmatch(token):
+                found=self.alive.get(token)
+                if found and req.query.get('u')==found[1] and req.query.get('s')==found[3]:
+                    row=found
+        else:
+            auth=req.headers.get('X-ND-Authorization','')
+            if auth.startswith('Bearer ') and _TOKEN.fullmatch(auth[7:]):
+                for token,found in self.alive.items():
+                    if secrets.compare_digest(auth[7:],found[4]):
+                        row=found
+                        break
+        if not row or row[2]!=req.remote:
+            return None
+        def valid():
+            return time.monotonic()<row[0] and self.alive.get(token) is row
+        return (row[1],valid) if valid() else None
+
+
+def _item(row,studio=False):
+    meta=json.loads(row['meta'])
+    if (meta.get('review') is not False or meta.get('kind')!=row['tab']
+            or meta.get('id')!=row['id'] or not _ID.fullmatch(row['id'])):
+        return None
+    if row['tab']=='video':
+        return dict(id=_VIDEO_PREFIX+row['id'],title=meta['title'],artist=meta['artist'],
+                    size=row['size'])
+    cover='mf-'+row['id'] if row['cover_key'] else ''
+    genre=meta.get('genre','')
+    if studio:
+        from library_api import genre_is_suspect
+        if genre_is_suspect(genre or '',meta):
+            genre=''
+    return dict(id=row['id'],title=meta['title'],artist=meta['artist'],album=meta.get('album',''),
+                suffix=meta.get('format',''),duration=math.ceil(meta.get('duration',0)),
+                genre=genre,size=row['size'],starred=False,
+                **({'bitRate':meta['bitrate_kbps'],'bitrateEstimated':meta.get('bitrate_estimated',False)}
+                   if studio and meta.get('bitrate_kbps') else {}),
+                composer=meta.get('composer',''),albumArtist=meta.get('albumArtist',''),
+                hasCoverArt=bool(cover),sunrainCoverArt=cover,coverArt=cover)
+
+
+_BASE = """SELECT t.id,t.tab,t.meta,t.cover_key,f.size FROM tracks t
+           JOIN files f ON f.id=t.id AND f.stage=1 AND f.kind=t.tab
+           WHERE t.tab=?"""
+_ORDER = " ORDER BY json_extract(t.meta,'$.title') COLLATE NOCASE,t.id"
+_GENRE = "coalesce(nullif(json_extract(t.meta,'$.genre'),''),t.form)"
+_STUDIO_GENRE = "coalesce(nullif(studio_genre(t.meta),''),t.form)"
+_INDEX_GENRE = "coalesce(nullif(s.genre,''),t.form)"
+
+
+def _projected(db):
+    # The original, read-only snapshots predate these index tables.
+    return db.execute("""SELECT count(*) FROM sqlite_master
+        WHERE type='table' AND name IN ('xb_song','xb_credits')""").fetchone()[0] == 2
+
+
+def _iter_rows(db,tab,start,count,query='',artist='',genre='',random=False,match=None,
+               studio=False,favorite_user=None):
+    indexed = studio and _projected(db)
+    sql,args=_BASE,[tab]
+    if indexed:
+        sql="""SELECT t.id,t.tab,t.meta,t.cover_key,f.size FROM xb_song s
+            JOIN tracks t ON t.id=s.id AND t.tab=s.tab
+            JOIN files f ON f.id=t.id AND f.stage=1 AND f.kind=t.tab
+            WHERE s.tab=?"""
+    if query and query!='""':
+        sql+=' AND instr(t.search,?)>0'
+        args.append(_norm(query))
+    if artist:
+        member_table='xb_artist_members' if indexed and db.execute("SELECT 1 FROM sqlite_master WHERE name='xb_artist_members'").fetchone() else 'artists'
+        sql+=f' AND EXISTS (SELECT 1 FROM {member_table} a WHERE a.id=t.id AND a.name=?)'
+        args.append(artist)
+    if genre:
+        expr = _INDEX_GENRE if indexed else (_STUDIO_GENRE if studio else _GENRE)
+        sql+=' AND '+expr+'=?'
+        args.append(genre)
+    if favorite_user is not None:
+        sql+=' AND EXISTS (SELECT 1 FROM favorites fav WHERE fav.user=? AND fav.id=t.id)'
+        args.append(favorite_user)
+    if match:
+        # Same complete credits/title only. No heuristic edition stripping.
+        sql+=(" AND s.title=? AND s.artist=?" if indexed else
+              " AND json_extract(t.meta,'$.title')=? AND json_extract(t.meta,'$.artist')=?")
+        args.extend((match['title'],match['artist']))
+    order = ' ORDER BY s.title COLLATE NOCASE,s.id' if indexed else _ORDER
+    if indexed and tab=='video' and not random:
+        import mv_sections
+        mv_sections.install(db)
+        order=' ORDER BY mv_sort(s.id),s.artist COLLATE NOCASE,s.rowid'
+    sql+=(' ORDER BY random()' if random else order)+' LIMIT ? OFFSET ?'
+    for row in db.execute(sql,(*args,count,start)):
+        item=_item(row,studio)
+        if item:
+            yield item
+
+
+def _rows(*args, **kwargs):
+    return list(_iter_rows(*args, **kwargs))
+
+
+def _artists(db,query,initial,start,count,studio=False):
+    if studio:
+        from library_api import artist_visible
+    sql="""SELECT a.name,count(*) AS n,min(CASE WHEN t.cover_key IS NOT NULL THEN a.id END) AS cover
+           FROM artists a JOIN tracks t ON a.id=t.id AND t.tab='audio'
+           JOIN files f ON f.id=t.id AND f.stage=1 AND f.kind='audio'
+           WHERE json_extract(t.meta,'$.review')=0
+           GROUP BY a.name ORDER BY a.name COLLATE NOCASE, a.name"""
+    args=()
+    ranked = studio and _projected(db) and db.execute("SELECT 1 FROM sqlite_master WHERE name='xb_artist_members'").fetchone()
+    if ranked:
+        sql="""SELECT a.name,count(*) AS n,min(CASE WHEN a.cover THEN a.id END) AS cover,
+                  min(CASE a.artist_type WHEN 'solo' THEN 0 WHEN 'band' THEN 1 ELSE 2 END) AS rank_group
+               FROM xb_artist_members a WHERE a.tab='audio'"""
+        if initial:
+            sql+=' AND a.abbr=?'
+            args=(initial,)
+        sql+=' GROUP BY a.name ORDER BY rank_group,n DESC,a.name COLLATE NOCASE,a.name'
+    elif studio and _projected(db):
+        sql="""SELECT a.name,count(*) AS n,min(CASE WHEN s.cover THEN a.id END) AS cover
+               FROM xb_credits a JOIN xb_song s ON a.id=s.id AND s.tab='audio'
+               JOIN files f ON f.id=s.id AND f.stage=1 AND f.kind='audio'"""
+        if initial:
+            sql+=' WHERE a.abbr=?'
+            args=(initial,)
+        sql+=' GROUP BY a.name ORDER BY a.name COLLATE NOCASE, a.name'
+    term=_norm(query)
+    rows=[]
+    for r in db.execute(sql,args):
+        if studio and not ranked and not artist_visible(r['name']):
+            continue
+        if not r['name'] or (term and term not in _norm(r['name'])):
+            continue
+        letter=_initial(r['name'])
+        if initial and initial!=letter:
+            continue
+        if start>0:
+            start-=1
+            continue
+        rows.append(dict(id=r['name'],name=r['name'],initial=letter,count=r['n'],
+                         coverArt='mf-'+r['cover'] if r['cover'] else ''))
+        if len(rows)==count:
+            break
+    return rows
+
+
+def _genres(db,studio=False):
+    sql=f"""SELECT {_STUDIO_GENRE if studio else _GENRE} AS label,count(*) AS n FROM tracks t JOIN files f
+            ON f.id=t.id AND f.stage=1 AND f.kind='audio'
+            WHERE t.tab='audio' AND json_extract(t.meta,'$.review')=0
+            GROUP BY label ORDER BY n DESC,label LIMIT 500"""
+    if studio and _projected(db):
+        sql=f"""SELECT {_INDEX_GENRE} AS label,count(*) AS n FROM xb_song s
+                JOIN tracks t ON t.id=s.id AND t.tab=s.tab
+                JOIN files f ON f.id=s.id AND f.stage=1 AND f.kind='audio'
+                WHERE s.tab='audio' GROUP BY label ORDER BY n DESC,label LIMIT 500"""
+    return [dict(id=r['label'],name=r['label'],count=r['n']) for r in db.execute(sql) if r['label']]
+
+
+def _structured(db,item):
+    row=db.execute("""SELECT l.doc,t.lyric_status FROM lyrics l JOIN tracks t ON t.id=l.id
+                      WHERE t.tab='audio' AND t.id=? AND t.lyric_status IN ('synced','static')""",
+                   (item['id'],)).fetchone()
+    if not row or not row['doc'] or len(row['doc'])>900000:
+        return []
+    doc=json.loads(row['doc'])
+    lines=doc.get('lines')
+    if (doc.get('status')!=row['lyric_status'] or not isinstance(lines,list) or not 0<len(lines)<=10000):
+        return []
+    synced=doc['status']=='synced'
+    values=[]
+    previous=-1
+    for line in lines:
+        if not isinstance(line,dict) or not isinstance(line.get('text'),str):
+            return []
+        part=dict(value=line['text'])
+        if synced:
+            at=line.get('start_ms')
+            if type(at)!=int or not previous<=at<1000*item['duration'] or at<0:
+                return []
+            previous=part['start']=at
+        values.append(part)
+    return [dict(displayTitle=item['title'],displayArtist=item['artist'],synced=synced,
+                 lang=doc.get('lang','und'),offset=0,line=values)]
+
+
+
+def attach(app,db,verify,send_stream,roles=None,writer=None):
+    """Mount the exact Android endpoints. The parent handles Host/origin checks."""
+    from aiohttp import web
+    # Only this lab's read-only connection (or the synthetic test fixture).
+    main=db.execute('PRAGMA database_list').fetchone()[2]
+    if (not db.execute('PRAGMA query_only').fetchone()[0]
+            or main not in ('','/data/full.sqlite') or not callable(verify) or not callable(send_stream)):
+        raise RuntimeError('A read-only lab with authenticated streaming is required')
+    editable=writer is not None
+    if editable:
+        if (not callable(roles) or writer.execute('PRAGMA database_list').fetchone()[2]!=main
+                or writer.execute('PRAGMA query_only').fetchone()[0]):
+            raise RuntimeError('Studio requires separate authorized snapshot connections')
+        _st = dict(writer.execute("SELECT k,v FROM state WHERE k IN ('purpose','paused')"))
+        if _st.get('purpose') not in ('isolated-listen-065', 'music-library'):
+            raise RuntimeError('Studio requires an independent catalog snapshot')
+        from library_api import genre_is_suspect
+        def trusted(raw):
+            meta=json.loads(raw)
+            tag=(meta.get('genre') or '').strip()
+            return '' if genre_is_suspect(tag,meta) else tag
+        db.create_function('studio_genre',1,trusted,deterministic=True)
+        if _projected(writer):
+            writer.execute("""CREATE INDEX IF NOT EXISTS xb_native_title
+                              ON xb_song(tab,title COLLATE NOCASE,id)""")
+    sessions=_Sessions()
+    authz={}
+
+    def response(data):
+        return web.json_response(data,headers=_HEADERS)
+
+    def allow(req):
+        if not _local(req.remote):
+            raise web.HTTPForbidden()
+
+    def auth(req,rest=False):
+        allow(req)
+        mapping,keys=(req.query,('u','s','t')) if rest else (req.headers,('X-ND-Authorization',))
+        if any(len(mapping.getall(k,()))!=1 for k in keys):
+            raise web.HTTPUnauthorized()
+        found=sessions.lookup(req,rest)
+        if not found:
+            raise web.HTTPUnauthorized()
+        if roles is None:return found
+        user,check=found
+        key=req.query.get('t') if rest else req.headers.get('X-ND-Authorization','')[7:]
+        snapshot=authz.get(key)
+        def valid():return snapshot is not None and roles(user)==snapshot and check()
+        if not valid():raise web.HTTPUnauthorized()
+        return user,valid
+
+    async def login(req):
+        allow(req)
+        if req.content_type!='application/json':
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            data=await req.json()
+        except (UnicodeError,ValueError,RecursionError,LookupError):
+            raise web.HTTPBadRequest()
+        if not isinstance(data,dict):
+            raise web.HTTPBadRequest()
+        user,pw=data.get('username'),data.get('password')
+        if any(not isinstance(s,str) or not 1<=len(s)<=160 or re.search('[\ud800-\udfff]',s)
+               for s in (user,pw)):
+            raise web.HTTPUnauthorized()
+        if await verify(req,user,pw) is not True:
+            raise web.HTTPUnauthorized()
+        issued=sessions.issue(user,req.remote)
+        if roles is not None:
+            current=set(sessions.alive) | {entry[4] for entry in sessions.alive.values()}
+            for key in set(authz)-current:authz.pop(key,None)
+            for key in ('token','subsonicToken'):authz[issued[key]]=roles(user)
+        return response(issued)
+
+    def value(req,key,default='',limit=220):
+        entries=req.query.getall(key,())
+        if len(entries)>1 or (entries and (len(entries[0])>limit or '\0' in entries[0])):
+            raise web.HTTPBadRequest()
+        return entries[0] if entries else default
+
+    def number(req,key,default,low=0,high=10000000):
+        data=value(req,key,str(default),8)
+        if not re.fullmatch('[0-9]+',data) or not low<=int(data)<=high:
+            raise web.HTTPBadRequest()
+        return int(data)
+
+    def page(req):
+        start=number(req,'_start',0)
+        stop=number(req,'_end',start+60,start+1,start+300)
+        return start,stop-start,value(req,'title')
+
+    def one(key,tab='audio'):
+        if not _ID.fullmatch(key):
+            raise web.HTTPNotFound()
+        row=db.execute(_BASE+' AND t.id=?',(tab,key)).fetchone()
+        entry=_item(row,editable) if row else None
+        if not entry:
+            raise web.HTTPNotFound()
+        return entry
+
+    def with_stars(user,rows):
+        if editable and rows:
+            slots=','.join('?' for _ in rows)
+            ids={r[0] for r in db.execute(
+                f'SELECT id FROM favorites WHERE user=? AND id IN ({slots})',
+                (user, *(row['id'] for row in rows)))}
+            for row in rows:
+                row['starred']=row['id'] in ids
+        return rows
+
+    async def songs(req):
+        user,_=auth(req)
+        start,count,query=page(req)
+        rows=_rows(db,'audio',start,count,query,
+                   value(req,'sunrainArtist'),value(req,'sunrainGenre'),studio=editable)
+        return response(with_stars(user,rows))
+
+    async def artists(req):
+        auth(req)
+        start,count,query=page(req)
+        return response(dict(artists=_artists(db,query,value(req,'initial','',1),start,count,editable)))
+
+    async def genres(req):
+        auth(req)
+        return response(dict(genres=_genres(db,editable)))
+
+    async def videos(req):
+        auth(req)
+        start,count,query=page(req)
+        ident=value(req,'song')
+        match=one(ident) if ident else None
+        rows=[] if match and not match['artist'] else _rows(db,'video',start,count,query,match=match,studio=editable)
+        return response(dict(videos=rows))
+
+    async def video_stream(req):
+        _,valid=auth(req)
+        value=req.match_info['video']
+        if not value.startswith(_VIDEO_PREFIX):
+            raise web.HTTPNotFound()
+        key=value[len(_VIDEO_PREFIX):]
+        one(key,'video')
+        return await send_stream(req,key,valid)
+
+    async def report(req):
+        actor,valid=auth(req)
+        if not editable:
+            raise web.HTTPForbidden()
+        if req.content_type!='application/json':
+            raise web.HTTPUnsupportedMediaType()
+        try:
+            body=await req.json()
+        except (ValueError,UnicodeError,RecursionError,LookupError):
+            raise web.HTTPBadRequest()
+        if not valid():
+            raise web.HTTPUnauthorized()
+        if (not isinstance(body,dict) or set(body)-{'id','revision','note'}
+                or not isinstance(body.get('id'),str)):
+            raise web.HTTPBadRequest()
+        one(body['id'])
+        import studio
+        try:
+            result=studio.report(writer,actor,body)
+        except studio.Conflict:
+            raise web.HTTPConflict()
+        except LookupError:
+            raise web.HTTPNotFound()
+        except (ValueError,TypeError):
+            raise web.HTTPBadRequest()
+        # The 0.5.0 client expects a personal/library scope. A report may
+        # suppress this user's display, never the library's approved lyrics.
+        return response(dict(result,scope='personal'))
+
+    async def rest(req):
+        user,valid=auth(req,True)
+        method=req.match_info['method']
+        def result(**values):
+            envelope=dict(version='1.16.1',status='failed' if 'error' in values else 'ok',
+                          type='sunrain',**values)
+            return response({'subsonic-response':envelope})
+        if method in ('star','unstar'):
+            if not editable:
+                return result(error=dict(code=50,message='Read only'))
+            # 0.5.0 implements Subsonic favorites over GET. Never use a user
+            # supplied as a query parameter to choose the owner of a write.
+            if req.method!='GET' or value(req,'username',user)!=user:
+                raise web.HTTPForbidden()
+            key=value(req,'id')
+            one(key)
+            with writer:
+                if method=='star':
+                    writer.execute('INSERT OR IGNORE INTO favorites(user,id) VALUES(?,?)',(user,key))
+                else:
+                    writer.execute('DELETE FROM favorites WHERE user=? AND id=?',(user,key))
+            return result()
+        if method=='getUser':
+            if value(req,'username',user)!=user:
+                raise web.HTTPForbidden()
+            return result(user=dict(username=user,adminRole=False))
+        if method=='search3':
+            start=number(req,'songOffset',0)
+            count=number(req,'songCount',60,1,300)
+            rows=_rows(db,'audio',start,count,value(req,'query'),studio=editable)
+            return result(searchResult3=dict(song=with_stars(user,rows)))
+        if method=='getRandomSongs':
+            rows=_rows(db,'audio',0,number(req,'size',60,1,300),random=True,studio=editable)
+            return result(randomSongs=dict(song=with_stars(user,rows)))
+        if method=='getStarred2':
+            if not editable:
+                return result(starred2=dict(song=[]))
+            # Android expects the complete unpaginated list. Stream bounded
+            # chunks so a large favorite library never becomes a second catalog.
+            res=web.StreamResponse(headers={**_HEADERS,'Content-Type':'application/json; charset=utf-8'})
+            await res.prepare(req)
+            buf=bytearray(b'{"subsonic-response":{"version":"1.16.1","status":"ok","type":"sunrain","starred2":{"song":[')
+            first=True
+            for row in _iter_rows(db,'audio',0,-1,studio=True,favorite_user=user):
+                if not first:
+                    buf.extend(b',')
+                first=False
+                row['starred']=True
+                buf.extend(json.dumps(row,ensure_ascii=False,separators=(',',':')).encode())
+                if len(buf)>=65536:
+                    await res.write(bytes(buf))
+                    buf.clear()
+            buf.extend(b']}}}')
+            await res.write(bytes(buf))
+            return res
+        key=value(req,'id')
+        if method=='getCoverArt':
+            if not key.startswith('mf-') or not one(key[3:])['hasCoverArt']:
+                raise web.HTTPNotFound()
+            image=db.execute("""SELECT a.bytes FROM artwork a JOIN tracks t ON a.k=t.cover_key
+                               WHERE t.tab='audio' AND t.id=?""",(key[3:],)).fetchone()
+            if not image or not image[0]:
+                raise web.HTTPNotFound()
+            return web.Response(body=image[0],content_type='image/jpeg',headers=_HEADERS)
+        if method=='getSong':
+            return result(song=with_stars(user,[one(key)])[0])
+        if method=='getLyricsBySongId':
+            return result(lyricsList=dict(structuredLyrics=_structured(db,one(key))))
+        if method=='stream':
+            song=one(key)
+            if value(req,'format','raw') not in ('raw',song['suffix']):
+                raise web.HTTPNotAcceptable()
+            return await send_stream(req,key,valid)
+        raise web.HTTPNotFound()
+
+    app.router.add_post('/auth/login',login)
+    app.router.add_post('/studio/api/lyrics/report',report)
+    app.router.add_get('/api/song',songs)
+    app.router.add_get('/studio/api/artists',artists)
+    app.router.add_get('/studio/api/genres',genres)
+    app.router.add_get('/studio/api/videos',videos)
+    app.router.add_get('/studio/api/videos/{video}/stream',video_stream)
+    app.router.add_get('/rest/{method}.view',rest)
