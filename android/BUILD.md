@@ -1,4 +1,4 @@
-# Sunrain 音乐 Android 0.3.2
+# 曦宝music Android 0.3.2
 
 包名 `cn.sunrain.music`，内部版本号 7，支持 Android 8.0 及以上手机和能安装普通 APK 的安卓车机。应用使用原生 Java 界面。日出声波图标位于 `res/drawable/logo.xml`，配色、登录页插画和缺省封面位于 `src/cn/sunrain/music/Skin.java`。
 

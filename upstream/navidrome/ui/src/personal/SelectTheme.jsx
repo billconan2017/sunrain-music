@@ -20,7 +20,9 @@ export const SelectTheme = (props) => {
   ]
   themeChoices.push(
     ...Object.keys(themes).map((key) => {
-      return { id: key, name: themes[key].themeName }
+      const name =
+        key === 'DarkTheme' ? translate('sunrain.darkTheme') : themes[key].themeName
+      return { id: key, name }
     }),
   )
   themeChoices.push({

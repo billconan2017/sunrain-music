@@ -1,5 +1,5 @@
 export const REST_URL = '/api'
-export const APP_NAME = 'Sunrain 音乐'
+export const APP_NAME = '曦宝music'
 
 export const INSIGHTS_DOC_URL =
   'https://navidrome.org/docs/getting-started/insights'

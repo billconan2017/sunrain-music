@@ -14,9 +14,14 @@ PREVIEW_LIMIT = 8 * 1024 * 1024
 # Resolve the live role before ever delivering the administrative document.
 GATE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sunrain Music</title><body><p id="info">正在验证管理员身份…</p>
+<title>曦宝music</title><body><p id="info">正在验证管理员身份…</p>
 <script>
 (async () => {
+  if ((localStorage.getItem('locale') || '').startsWith('en')) {
+    document.documentElement.lang = 'en'
+    document.title = 'Xibao Music'
+    document.getElementById('info').textContent = 'Verifying administrator access…'
+  }
   const fallback = () => location.replace('/app/listen.html')
   const token = localStorage.getItem('token')
   if (!token || localStorage.getItem('is-authenticated') !== 'true') return fallback()

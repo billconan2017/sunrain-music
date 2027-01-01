@@ -1,10 +1,14 @@
-# Sunrain 音乐 v0.4.5
+# 曦宝music · Xibao Music
 
 自托管音乐库，网页与 Android 共用播放账号。首页按歌名列出歌曲，支持按音乐类型筛选。点歌即播放并打开歌词页。管理员可在[曲目审核工作台](LIBRARY_REVIEW.md)批量识别待审曲目。系统先检查标签，再对通过审核的录音去重、发布。默认只读接入原曲库，标签修改保存到独立副本。管理员也可启用原文件写回。
 
 **简体中文 / English**　登录页和播放器顶栏可以切换界面语言。网页和安卓分别记住各自的选择。切换语言不会修改歌曲名、歌手、歌词或文件路径。
 
-Self-hosted music player and library manager. Choose English on the login screen or in the player toolbar. The player shows the preferred version of each matched recording. Source folders are read-only by default. The tag editor saves verified copies to a separate folder unless you explicitly enable original file edits.
+Xibao Music is a self-hosted music player and library manager. Choose English on the login screen or in the player toolbar. The player shows the preferred version of each matched recording. Source folders are read-only by default. The tag editor saves verified copies to a separate folder unless you explicitly enable original file edits.
+
+## 在启动播放器之前检查源目录
+
+把音乐和视频分别放在源目录下的 `音频` 和 `视频` 内。下载暂存、历史文件和待核对资料都放在这两棵目录之外。运行 `python tools/source_inventory.py "/path/to/library"` 可独立检查音视频混放、空文件与硬链接。工具只读取文件信息，不启动应用。详见[源目录与 Navidrome 接入](docs/source-library.md)。
 
 ## 听歌与管理
 
@@ -59,6 +63,8 @@ Listeners can request an account by username at `/app/listen.html#register`. Adm
 服务在刷新曲库时优先展示与当前版本对应的校正副本。以后刮削仍可正常运行，补全结果会保留已校正的标签。已有整理结果优先于旧原曲的校正文件。如要修正整理结果，需用当前整理文件的状态和原曲显示路径计算版本标识。移走校正副本后刷新曲库即可回退。默认不生成额外文件。
 
 ## Docker 部署
+
+[源码仓库](https://github.com/billconan2017/xibao-music)已更名。已发布的服务器镜像 v0.4.5 和 Android 0.3.2 安装包仍使用旧名称。下方的拉取地址、文件名、配置变量及 Android 包名均沿用原值，方便原有部署继续使用。要使用更名后的界面，请从当前源码构建。
 
 适用 Linux x86-64。需要 Docker Compose v2。音乐管理服务和 Navidrome 后端通过项目私有网络连接。只向宿主机发布网页端口。拉取命令如下。
 
@@ -115,16 +121,16 @@ docker compose up -d --no-build music
 
 ## Android 0.3.2
 
-从独立的 [Android 0.3.2 发布页](https://github.com/billconan2017/sunrain-music/releases/tag/android-v0.3.2) 下载公开版 APK。支持 Android 8.0 及以上，公开版不预填服务器地址。填写带协议和端口的服务器根地址，例如 `https://music.example.org`，用网页账号登录。需要新账号时先在网页申请。
+从独立的 [Android 0.3.2 发布页](https://github.com/billconan2017/xibao-music/releases/tag/android-v0.3.2) 下载公开版 APK。支持 Android 8.0 及以上，公开版不预填服务器地址。填写带协议和端口的服务器根地址，例如 `https://music.example.org`，用网页账号登录。需要新账号时先在网页申请。
 
 从搜索框左侧选择音乐类型。手机点歌默认打开全屏播放页，有同步歌词时可点行跳转，缺歌词时显示封面。宽屏布局将封面与歌词或队列并排显示。点歌名可查看署名。安卓歌词校时仅对当前播放生效，切歌后归零。若旧会话缺少类型或反馈入口，请重新登录。Android Auto 浏览默认关闭，可在更多菜单中单独授权，尚未通过实车或车载模拟器验收。管理操作需用浏览器独立登录。详见 [Android 使用和构建说明](android/BUILD.md)。
 
 服务器镜像不含 APK。如需提供站内下载，将公开版安装包放到 `studio/Sunrain-Music-0.3.2.apk`。任何人都可通过 `/android` 下载。若缺少 0.3.2，服务依次尝试同目录中的 0.3.1、0.3.0、0.2.1、0.2.0 安装包。请勿放入预填私人地址的自用版。
 
-The standalone [Android 0.3.2 APK](https://github.com/billconan2017/sunrain-music/releases/tag/android-v0.3.2) has no preset server address. Enter your server’s root URL and sign in with your web account.
+The standalone [Android 0.3.2 APK](https://github.com/billconan2017/xibao-music/releases/tag/android-v0.3.2) has no preset server address. Enter your server’s root URL and sign in with your web account.
 
 ## 开源项目与改动
 
-Sunrain 音乐改造自 [Navidrome v0.58.0](https://github.com/navidrome/navidrome/tree/9dbe0c183efce2eb040bade7c02a1bb7117972e2/ui) 网页端，保留独立的上游播放服务。新增日出声波视觉主题、批量整理界面、音频比对、资料补全后台和 Android 客户端。整理流程参考了 [Music Tag Web](https://github.com/xhongc/music-tag-web)，发行版标签读写直接使用 [Mutagen](https://github.com/quodlibet/mutagen)，不包含早期原型的 Music Tag Web 代码。音频指纹采用 [Chromaprint](https://acoustid.org/chromaprint)。
+曦宝music改造自 [Navidrome v0.58.0](https://github.com/navidrome/navidrome/tree/9dbe0c183efce2eb040bade7c02a1bb7117972e2/ui) 网页端，保留独立的上游播放服务。新增日出声波视觉主题、批量整理界面、音频比对、资料补全后台和 Android 客户端。整理流程参考了 [Music Tag Web](https://github.com/xhongc/music-tag-web)，发行版标签读写直接使用 [Mutagen](https://github.com/quodlibet/mutagen)，不包含早期原型的 Music Tag Web 代码。音频指纹采用 [Chromaprint](https://acoustid.org/chromaprint)。
 
 详情见 [第三方软件与来源声明](THIRD_PARTY_NOTICES.md) 和 [GPLv3](LICENSE)。本项目由独立贡献者维护，与上游项目、资料服务商均无隶属关系。仅用于有权管理的媒体。

@@ -435,6 +435,8 @@ $('after').onclick=()=>{offset+=limit;draw()}
 $('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1)
 if(en){
  document.documentElement.lang='en'
+ document.title='Track review · Xibao Music'
+ $('brand').textContent='Xibao Music'
  for(const [key,value] of Object.entries({lang:'中文',adminLabel:'Admin',listen:'Player',studio:'Studio',accounts:'Accounts',back:'List',reset:'Refresh',listenSample:'Preview audio',rematch:'Find matches',clear:'View all',cancel:'Cancel',placeholder:'Select a track',destination:'Candidate · editable',column:'Issue'}))$(key).textContent=value
  $('query').placeholder='Search titles, artists or files'
  document.querySelector('h1').textContent='Track review'

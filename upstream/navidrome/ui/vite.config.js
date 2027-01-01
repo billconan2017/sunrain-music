@@ -53,8 +53,8 @@ export default defineConfig({
 // PWA manifest
 function manifest() {
   return {
-    name: 'Sunrain 音乐',
-    short_name: 'Sunrain',
+    name: '曦宝music',
+    short_name: '曦宝music',
     description: '基于 Navidrome 的个人音乐库与标签整理工具',
     categories: ['music', 'entertainment'],
     display: 'standalone',

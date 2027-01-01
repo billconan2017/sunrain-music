@@ -18,7 +18,7 @@ services:
       ND_ENABLEGRAVATAR: "false"
       ND_LASTFM_ENABLED: "false"
       ND_LOGLEVEL: warn
-      ND_UIWELCOMEMESSAGE: "Sunrain 音乐"
+      ND_UIWELCOMEMESSAGE: ""  # 登录页已按界面语言显示应用名称
       ND_UILOGINBACKGROUNDURL: "/app/sunrain.svg"
     volumes:
       - './playback:/data'

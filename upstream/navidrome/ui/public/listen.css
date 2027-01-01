@@ -1669,7 +1669,7 @@ dialog .primary {
   }
 }
 
-/* Sunrain desktop library. The rail and transport stay put while the list scrolls. */
+/* Xibao Music desktop library. The rail and transport stay put while the list scrolls. */
 :root {
   color-scheme: dark;
   --ink: #f3f4f8;
@@ -1721,6 +1721,8 @@ body {
 }
 #rail .brand {
   flex: none;
+  font-size: 18px;
+  white-space: nowrap;
   height: var(--head);
   padding-left: 12px;
 }

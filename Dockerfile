@@ -9,8 +9,8 @@ RUN node /code/prepare-ui.mjs && node /code/scripts/npm-notices.mjs && npm run b
 
 FROM python:3.12-slim-bookworm
 ARG REVISION=local
-LABEL org.opencontainers.image.title="Sunrain Music" \
-      org.opencontainers.image.source="https://github.com/billconan2017/sunrain-music" \
+LABEL org.opencontainers.image.title="Xibao Music" \
+      org.opencontainers.image.source="https://github.com/billconan2017/xibao-music" \
       org.opencontainers.image.licenses="GPL-3.0-only" \
       org.opencontainers.image.revision="$REVISION"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 FPCALC=/usr/bin/fpcalc

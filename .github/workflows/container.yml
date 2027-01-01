@@ -1,4 +1,4 @@
-name: Build Sunrain Docker image
+name: Build Xibao Music Docker image
 on:
   push:
     tags: ['v*']

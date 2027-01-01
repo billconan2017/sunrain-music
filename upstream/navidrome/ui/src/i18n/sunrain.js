@@ -1,6 +1,7 @@
 // Keep wire identifiers such as folder names unchanged in requests.
 const messages = {
-  appName: ['Sunrain 音乐', 'Sunrain Music'],
+  appName: ['曦宝music', 'Xibao Music'],
+  darkTheme: ['曦宝music 深色', 'Xibao Music Dark'],
   studio: ['刮削整理', 'Tag editor'],
   reviewPending: [
     '待审核 %{smart_count} 首',

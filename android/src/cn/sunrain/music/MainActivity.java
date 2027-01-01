@@ -529,10 +529,9 @@ public final class MainActivity extends Activity {
         LinearLayout header = put(home,box(true),FILL,compact?48:64);
         ImageView mark = put(header,new ImageView(this),45,45);
         mark.setImageResource(R.drawable.logo);
-        boolean wideHeader=getResources().getConfiguration().screenWidthDp>=410;
         LinearLayout identity=put(header,box(false),broad?160:0,FILL,broad?0:1);
         identity.setPadding(dp(6),0,0,0);
-        TextView brand=put(identity,line(wideHeader?s(R.string.app_name):"Sunrain",22,TEXT,true),FILL,WRAP);
+        TextView brand=put(identity,line(s(R.string.app_name),22,TEXT,true),FILL,WRAP);
         brand.setAutoSizeTextTypeUniformWithConfiguration(14,22,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         orderLabel=compact?null:put(identity,line(s(R.string.by_title),12,DIM,false),FILL,WRAP);
         LinearLayout bar=box(true);

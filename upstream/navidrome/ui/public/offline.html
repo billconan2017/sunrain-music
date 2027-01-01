@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Sunrain 音乐</title>
+    <title>曦宝music</title>
     <style>
       body { margin:0; display:grid; min-height:100vh; place-items:center; text-align:center; font-family:system-ui,sans-serif; color:#eff8fc; background:#091725; }
       main { padding:24px; }
@@ -14,14 +14,14 @@
   <body>
     <main>
       <img alt="" src="./sunrise.svg" width="72" height="72" />
-      <h1>Sunrain 音乐</h1>
+      <h1>曦宝music</h1>
       <p>暂时连不上音乐库，请检查网络和服务器状态。</p>
       <a href="./">重新连接</a>
     </main>
     <script>
       if ((localStorage.getItem('locale') || 'zh-Hans') === 'en') {
         document.documentElement.lang='en'
-        document.title='Sunrain Music'
+        document.title='Xibao Music'
         document.querySelector('h1').textContent=document.title
         document.querySelector('p').textContent='Unable to reach the music library. Check your network and server.'
         document.querySelector('a').textContent='Reconnect'

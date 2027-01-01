@@ -1,12 +1,12 @@
-# Sunrain Music 第三方软件与来源声明
+# 曦宝music 第三方软件与来源声明
 
-Sunrain Music 由独立贡献者维护。感谢以下项目的作者和贡献者。各组件的版权归相应权利人所有，项目名称、商标和图标用于标识来源，不代表上游认可或支持本项目。
+曦宝music 由独立贡献者维护。感谢以下项目的作者和贡献者。各组件的版权归相应权利人所有，项目名称、商标和图标用于标识来源，不代表上游认可或支持本项目。
 
 ## Navidrome 与网页播放器
 
-**修改声明 · 2026 年 12 月 30 日**　Sunrain Music 贡献者修改了 [Navidrome v0.58.0](https://github.com/navidrome/navidrome/releases/tag/v0.58.0) 的网页前端。上游为 Deluan 及 [Navidrome 贡献者](https://github.com/navidrome/navidrome/graphs/contributors)，基线为提交 [`9dbe0c183efce2eb040bade7c02a1bb7117972e2`](https://github.com/navidrome/navidrome/tree/9dbe0c183efce2eb040bade7c02a1bb7117972e2/ui)。修改版前端按 **GNU General Public License 第 3 版** 发布，保留[上游许可证全文](upstream/navidrome/LICENSE)。软件按该许可证第 15 至 17 条所述条件提供，无担保。
+**修改声明 · 2026 年 12 月 30 日**　Sunrain Music（现名曦宝music）贡献者修改了 [Navidrome v0.58.0](https://github.com/navidrome/navidrome/releases/tag/v0.58.0) 的网页前端。上游为 Deluan 及 [Navidrome 贡献者](https://github.com/navidrome/navidrome/graphs/contributors)，基线为提交 [`9dbe0c183efce2eb040bade7c02a1bb7117972e2`](https://github.com/navidrome/navidrome/tree/9dbe0c183efce2eb040bade7c02a1bb7117972e2/ui)。修改版前端按 **GNU General Public License 第 3 版** 发布，保留[上游许可证全文](upstream/navidrome/LICENSE)。软件按该许可证第 15 至 17 条所述条件提供，无担保。
 
-| 位置 | Sunrain Music 所做的改动 |
+| 位置 | 曦宝music 所做的改动 |
 | --- | --- |
 | [网页源码](upstream/navidrome/ui/src/) | 调整默认语言、登录页、播放器标题和个人设置标题，增加管理员菜单和整理路由 |
 | [整理页面](upstream/navidrome/ui/src/studio/) | 增加曲库筛选、单曲标签编辑、候选查询、批量预览和任务管理 |
@@ -17,7 +17,7 @@ Sunrain Music 由独立贡献者维护。感谢以下项目的作者和贡献者
 
 ## 标签与本地音频处理
 
-本项目的整理工作流程参考了 xhongc 和贡献者维护的 [Music Tag Web](https://github.com/xhongc/music-tag-web/tree/dev_1.0)。早期原型曾使用该项目 `dev_1.0` 分支提交 `186e7ff3e509d109d5b43d3fb1c1cf3942357d1e` 的标签模块。公开发行版由 [Sunrain Music 标签服务](service/tagcore.py) 直接调用 Mutagen，通过[独立查询模块](service/enrichment.py)匹配候选，不分发 Music Tag Web 的代码、资源或容器。此处的项目致谢不授予对其内容的额外使用权。
+本项目的整理工作流程参考了 xhongc 和贡献者维护的 [Music Tag Web](https://github.com/xhongc/music-tag-web/tree/dev_1.0)。早期原型曾使用该项目 `dev_1.0` 分支提交 `186e7ff3e509d109d5b43d3fb1c1cf3942357d1e` 的标签模块。公开发行版由 [曦宝music 标签服务](service/tagcore.py) 直接调用 Mutagen，通过[独立查询模块](service/enrichment.py)匹配候选，不分发 Music Tag Web 的代码、资源或容器。此处的项目致谢不授予对其内容的额外使用权。
 
 | 组件 | 用途与许可 |
 | --- | --- |
@@ -82,7 +82,7 @@ Python 包及其依赖版本见 [requirements.lock](requirements.lock)。具体�
 
 ## 获取对应源码
 
-在 [Sunrain Music 源码仓库](https://github.com/billconan2017/sunrain-music) 选择与镜像版本匹配的标签或提交，即可取得修改后的前端、后台、依赖锁文件及构建脚本。镜像中的前端源码和依赖许可可供离线查阅。Debian 组件可用 [debian-source.sh](scripts/debian-source.sh) 按镜像内的软件包版本获取对应源码，包括 [Chromaprint 源码包](https://packages.debian.org/source/bookworm/chromaprint) 与相关依赖。
+在 [曦宝music 源码仓库](https://github.com/billconan2017/xibao-music) 选择与镜像版本匹配的标签或提交，即可取得修改后的前端、后台、依赖锁文件及构建脚本。镜像中的前端源码和依赖许可可供离线查阅。Debian 组件可用 [debian-source.sh](scripts/debian-source.sh) 按镜像内的软件包版本获取对应源码，包括 [Chromaprint 源码包](https://packages.debian.org/source/bookworm/chromaprint) 与相关依赖。
 
 ## 外部数据服务
 

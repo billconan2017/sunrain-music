@@ -12,6 +12,7 @@ if (window.parent !== window) {
 
 const $ = (selector) => document.querySelector(selector)
 const labels = {
+  brand: '曦宝music|Xibao Music',
   title: '账号审核|Account requests',
   listen: '播放器|Player',
   language: 'English|简体中文',
@@ -70,7 +71,7 @@ let saving = false
 
 function render() {
   document.documentElement.lang = english ? 'en' : 'zh-Hans'
-  document.title = 'Sunrain · ' + t('title')
+  document.title = t('brand') + ' · ' + t('title')
   document.querySelectorAll('[data-t]').forEach((el) => {
     el.textContent = t(el.dataset.t)
   })

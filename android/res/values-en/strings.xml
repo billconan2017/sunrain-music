@@ -5,7 +5,7 @@
     <string name="player_start_failed">Could not start the player. Reopen the app to try again.</string>
     <string name="bad_response">Unexpected response. Check the server address and version.</string>
     <string name="unreachable">Cannot reach the music server. Check your network and the address.</string>
-    <string name="app_name">Sunrain Music</string>
+    <string name="app_name">Xibao Music</string>
     <string name="welcome">Sign in to your music library</string>
     <string name="server">Music server</string>
     <string name="server_hint">Server URL (https://…)</string>

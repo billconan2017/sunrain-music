@@ -5,7 +5,7 @@
     <string name="player_start_failed">播放器启动失败，请重新打开应用</string>
     <string name="bad_response">响应格式异常，请确认服务器地址和版本</string>
     <string name="unreachable">无法连接音乐服务器，请检查网络与地址</string>
-    <string name="app_name">Sunrain 音乐</string>
+    <string name="app_name">曦宝music</string>
     <string name="welcome">登录你的私人曲库</string>
     <string name="server">音乐服务器</string>
     <string name="server_hint">https://你的服务器地址</string>

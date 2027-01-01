@@ -40,11 +40,11 @@ beforeEach(() => {
   vi.resetAllMocks()
 })
 
-it('uses the Sunrain mark and preserves the login destination and native password manager fields', async () => {
+it('uses the Xibao Music mark and preserves the login destination and native password manager fields', async () => {
   const login = vi.fn().mockResolvedValue(undefined)
   useLogin.mockReturnValue(login)
   renderLogin()
-  expect(screen.getByRole('heading')).toHaveTextContent('Sunrain 音乐')
+  expect(screen.getByRole('heading')).toHaveTextContent('曦宝music')
   expect(document.querySelector('img')).toHaveAttribute('src', './sunrise.svg')
   const username = screen.getByLabelText('用户名')
   const password = screen.getByLabelText('密码')
@@ -85,7 +85,7 @@ it('switches sign-in languages locally without submitting or clearing typed valu
   fireEvent.click(screen.getByRole('button', { name: 'English' }))
   expect(await screen.findByLabelText('Username')).toHaveValue('listener')
   expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled()
-  expect(screen.getByRole('heading')).toHaveTextContent('Sunrain Music')
+  expect(screen.getByRole('heading')).toHaveTextContent('Xibao Music')
   expect(localStorage.getItem('locale')).toBe('en')
   expect(document.documentElement.lang).toBe('en')
   fireEvent.click(screen.getByRole('button', { name: '简体中文' }))

@@ -52,6 +52,7 @@ const icons = {
 const icon = (k) =>
   `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[k]}" ${['play', 'pause', 'next', 'prev'].includes(k) ? 'fill="currentColor"' : ''}/></svg>`
 const dict = {
+  brand: '曦宝music|Xibao Music',
   account: '账号|Username',
   password: '密码|Password',
   welcome: '登录音乐播放器|Sign in to listen',
@@ -347,7 +348,7 @@ function backdrop(seed, size) {
       (y - 8) +
       ' V420 H-8Z"/>'
   }
-  return print + '</svg><i class="sigil">SUNRAIN</i>'
+  return print + '</svg><i class="sigil">' + t('brand') + '</i>'
 }
 function art(x, size = 360) {
   const seed = Array.from(String(x?.id || 'sun')).reduce(
@@ -378,7 +379,7 @@ document.addEventListener(
 )
 function frame() {
   document.documentElement.lang = english ? 'en' : 'zh-Hans'
-  document.title = tt('Sunrain · 听歌', 'Sunrain · Listen')
+  document.title = t('brand') + tt(' · 听歌', ' · Listen')
   document
     .querySelectorAll('[data-t]')
     .forEach((el) => (el.textContent = t(el.dataset.t)))
@@ -387,7 +388,9 @@ function frame() {
     .forEach((el) => (el.innerHTML = icon('lang') + tt('English', '简体中文')))
   document.querySelectorAll('.brand').forEach((el) => {
     el.innerHTML =
-      '<svg viewBox="0 0 40 40" aria-hidden="true"><circle fill="currentColor" stroke="none" cx="20" cy="20" r="19"/><path d="M9 21v-3m5-4v12m6-18v24m6-19v14m5-9v4" stroke="#12211d" stroke-width="3.2"/></svg><span>Sunrain</span>'
+      '<svg viewBox="0 0 40 40" aria-hidden="true"><circle fill="currentColor" stroke="none" cx="20" cy="20" r="19"/><path d="M9 21v-3m5-4v12m6-18v24m6-19v14m5-9v4" stroke="#12211d" stroke-width="3.2"/></svg><span>' +
+      t('brand') +
+      '</span>'
   })
   const admin = !!api.session()?.isAdmin
   $('#adminMenu').hidden = $('#adminLinks').hidden = !admin
@@ -1111,7 +1114,7 @@ function renderPlayer(st) {
     $('#track').title = t('full')
     $('#track').innerHTML =
       art(x, 120) +
-      `<span>${txt(x ? caption(x) : t('nothing'), 'b')}${txt(x?.artist || 'Sunrain', 'small')}</span>`
+      `<span>${txt(x ? caption(x) : t('nothing'), 'b')}${txt(x?.artist || t('brand'), 'small')}</span>`
     updateHeart(x)
     document
       .querySelectorAll('.begin[data-a=song]')
