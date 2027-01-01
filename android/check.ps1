@@ -59,8 +59,24 @@ Write-Output 'Linked MV, orientation, queue, library and picker source checks pa
 if ($player -notmatch 'stage\.addView\(overlay,' -or $player -notmatch 'setContentView\(stage\)' -or
     $player -notmatch 'bars\.hide\(WindowInsets\.Type.systemBars\(' -or
     $player -notmatch 'main\.postDelayed\(hideControls,3200\)' -or
-    $player -notmatch 'VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING' -or
+    $player -match 'WITH_CROPPING|mv_fill' -or $player -notmatch 'VideoSession\.frame\(' -or
+    $player -notmatch 'SCREEN_ORIENTATION_SENSOR_LANDSCAPE' -or
+    $player -notmatch 'SCREEN_ORIENTATION_SENSOR_PORTRAIT' -or
+    $player -notmatch 'finally \{ restoreOrientation\(\); \}' -or
     $player -notmatch 'if \(tv\) toggle\.requestFocus\(\)') {
-    throw 'Check phone video overlay, immersive playback, native crop mode and TV focus.'
+    throw 'Check video overlay, immersive playback, orientation, uncropped frame and TV focus.'
 }
 Write-Output 'Full-window mobile MV and TV focus source checks passed.'
+$vault=Get-Content -LiteralPath "$java/Vault.java" -Raw -Encoding utf8
+if ($activity -notmatch 'hint\.setOnClickListener\(v -> retryPage\(false\)\)' -or
+    $activity -notmatch 'case LOGIN: returnToLogin\(true\)' -or
+    $activity -notmatch 'showLogin\(previous\.base,expired\?previous\.user:""' -or
+    $activity -notmatch 'Vault\.rememberServer\(this,loggedIn\.base\)' -or
+    $activity -notmatch 'Vault\.lastServer\(getApplicationContext\(\)\)' -or
+    $activity -notmatch 'music\.loginRequired\(\)' -or $service -notmatch 'source\.rejected\(\)' -or
+    $vault -notmatch 'rememberServer\(c,lib\.base\)' -or
+    $vault -notmatch 'getSharedPreferences\(SERVER,0\)' -or
+    $vault -notmatch 'getSharedPreferences\(NAME,0\)\.edit\(\)\.clear\(\)\.apply\(\)') {
+    throw 'Missing one-tap recovery or independent server setting.'
+}
+Write-Output 'Session recovery, legacy server migration and playback retry wiring checks passed.'

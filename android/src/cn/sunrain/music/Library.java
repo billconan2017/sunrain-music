@@ -21,6 +21,8 @@ final class Library {
     final String base, user;
     private String salt,token;
     private volatile String webToken;
+    private volatile long authRevision;
+    long authRevision() { return authRevision; }
     private volatile boolean serverSorted, hasDirectoryFilters;
     boolean directoryFilters() { return nativeAccess() && hasDirectoryFilters; }
     private final Set<String> reports=java.util.Collections.synchronizedSet(new HashSet<>());
@@ -34,6 +36,7 @@ final class Library {
             token=fresh.token;
             hasDirectoryFilters=fresh.hasDirectoryFilters;
             webToken=fresh.webToken;
+            authRevision++;
         }
     }
     synchronized void expire(String previous) {
@@ -65,6 +68,16 @@ final class Library {
             this.issue=issue;
             this.code=code;
         }
+    }
+    enum Retry { LOGIN, VERIFY, RELOAD }
+    static boolean expired(Throwable reason) {
+        return reason instanceof Error && ((Error)reason).issue==Issue.EXPIRED;
+    }
+    // Missing a web bearer after a cold start is expected. A rejected
+    // Subsonic credential, however, cannot be fixed by replaying the request.
+    static Retry retry(Exception reason,boolean needsWebToken) {
+        if (expired(reason) && (((Error)reason).code!=0 || !needsWebToken)) return Retry.LOGIN;
+        return needsWebToken?Retry.VERIFY:Retry.RELOAD;
     }
     static String address(String s) throws Error {
         try {
@@ -182,7 +195,7 @@ final class Library {
             }
             if (code==403 && bearer!=null) throw new Error(Issue.HTTP,403);
             if (code == 401 || code == 403)
-                throw new Error(body != null && bearer==null ? Issue.WRONG_LOGIN : Issue.EXPIRED);
+                throw new Error(body != null && bearer==null ? Issue.WRONG_LOGIN : Issue.EXPIRED,code);
             if (code != 200) throw new Error(Issue.HTTP,code);
             try (InputStream in = c.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[16384];
@@ -219,7 +232,7 @@ final class Library {
         JSONObject reply = json(url(method,params),null).getJSONObject("subsonic-response");
         if (!"ok".equals(reply.getString("status"))) {
             int code = reply.getJSONObject("error").optInt("code");
-            if (code == 40 || code == 41) throw new Error(Issue.EXPIRED);
+            if (code == 40 || code == 41) throw new Error(Issue.EXPIRED,code);
             throw new Error(Issue.API,code);
         }
         return reply;

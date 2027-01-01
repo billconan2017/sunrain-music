@@ -171,14 +171,20 @@ public final class LibraryTest {
     }
     private static void mediaTests(Library api,Library.Item audio) throws Exception {
         // Phone video dimensions use the window, with no 112dp player bar deduction.
-        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,800,450,false),new int[]{800,450}));
-        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,800,360,false),new int[]{640,360}));
-        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,800,360,true),new int[]{800,360}));
-        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,360,800,false),new int[]{360,203}));
-        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,360,800,true),new int[]{360,800}));
-        check(java.util.Arrays.equals(VideoSession.frame(1080,1920,360,800,false),new int[]{360,640}));
-        check(java.util.Arrays.equals(VideoSession.frame(1080,1920,800,360,false),new int[]{203,360}));
-        check(java.util.Arrays.equals(VideoSession.frame(640,480,800,360,false),new int[]{480,360}));
+        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,800,450),new int[]{800,450}));
+        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,800,360),new int[]{640,360}));
+        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,360,800),new int[]{360,203}));
+        check(java.util.Arrays.equals(VideoSession.frame(1080,1920,360,800),new int[]{360,640}));
+        check(java.util.Arrays.equals(VideoSession.frame(1080,1920,800,360),new int[]{203,360}));
+        check(java.util.Arrays.equals(VideoSession.frame(640,480,800,360),new int[]{480,360}));
+        check(java.util.Arrays.equals(VideoSession.frame(1920,1080,0,360),new int[]{0,0}));
+        for (int[] clip:new int[][]{{3840,2160},{480,640},{2048,858},{720,720},{1080,1920}})
+            for (int[] viewport:new int[][]{{1080,2400},{2400,1080},{2304,1080},{768,1024},{1920,928}}) {
+                int[] image=VideoSession.frame(clip[0],clip[1],viewport[0],viewport[1]);
+                check(image[0]<=viewport[0] && image[1]<=viewport[1]);
+                check(image[0]==viewport[0] || image[1]==viewport[1]);
+                check(Math.abs(image[0]*clip[1]-image[1]*clip[0])<=Math.max(clip[0],clip[1])/2);
+            }
         VideoSession.Output output=new VideoSession.Output();
         check(!output.shouldPlay(true));
         output.attach();
@@ -284,6 +290,10 @@ public final class LibraryTest {
         try { api.browse(VIDEOS,"",0); throw new AssertionError(); }
         catch (Library.Error denied) { check(denied.code==403 && api.nativeAccess()); }
         code=401;
+        try (RangeReader src=new RangeReader(api,audio,songs)) {
+            try { src.size(); throw new AssertionError(); }
+            catch (Library.Error expired) { check(src.rejected() && Library.expired(expired)); }
+        }
         try (RangeReader src=new RangeReader(api,clip,videos)) { src.size(); throw new AssertionError(); }
         catch (Library.Error expired) { check(expired.issue==Library.Issue.EXPIRED && !api.nativeAccess()); }
         code=200;
@@ -292,6 +302,45 @@ public final class LibraryTest {
                 .put("subsonicToken","def").put("token","unneeded").toString();
         api.authorize(PASS);
         check(api.nativeAccess() && !api.session().toString().contains("unneeded"));
+    }
+    private static void loginRecovery(Library api) throws Exception {
+        String auth=payload;
+        JSONObject stored=api.session();
+        for (Library.Section section:new Library.Section[]{TRACKS,FAVORITES,RANDOM}) {
+            Library restored=new Library(SERVER,stored);
+            check(!restored.nativeAccess() && NAME.equals(restored.user));
+            for (int status:new int[]{40,41,401,403}) {
+                code=status>=400?status:200;
+                payload="{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":"+status+"}}}";
+                try { restored.browse(section,"",0); throw new AssertionError(); }
+                catch (Library.Error rejected) {
+                    check(Library.retry(rejected,false)==Library.Retry.LOGIN);
+                    check(Library.retry(rejected,true)==Library.Retry.LOGIN);
+                }
+            }
+            code=200;
+            payload=auth;
+            restored.close();
+            Library fresh=Library.login(restored.base,restored.user,PASS);
+            payload="[{\"id\":\"restored\"}]";
+            check(fresh.browse(TRACKS,"",0).get(0).id.equals("restored"));
+        }
+        payload=auth;
+        Library saved=new Library(SERVER,stored);
+        try { saved.browse(ARTISTS,"",0); throw new AssertionError(); }
+        catch (Library.Error absent) { check(Library.retry(absent,true)==Library.Retry.VERIFY); }
+        long previous=saved.authRevision();
+        saved.authorize(PASS);
+        check(saved.nativeAccess() && saved.authRevision()!=previous);
+        code=401;
+        try { saved.browse(RANDOM,"",0); throw new AssertionError(); }
+        catch (Library.Error rejected) { check(saved.nativeAccess() && Library.retry(rejected,false)==Library.Retry.LOGIN); }
+        code=503;
+        try { saved.browse(TRACKS,"",0); throw new AssertionError(); }
+        catch (Library.Error down) { check(Library.retry(down,false)==Library.Retry.RELOAD); }
+        check(Library.retry(new SocketTimeoutException(),false)==Library.Retry.RELOAD);
+        code=200;
+        payload=auth;
     }
     private static void televisionChecks(Library api) throws Exception {
         check(TvPolicy.enabled(false,true,true,true,false));       // Android TV
@@ -398,6 +447,7 @@ public final class LibraryTest {
         payload=new JSONObject().put("username",NAME).put("subsonicSalt","abc")
                 .put("subsonicToken","def").put("token","unneeded").toString();
         Library api=Library.login(SERVER,NAME,PASS);
+        loginRecovery(api);
         check(!api.session().toString().contains(PASS) && !api.session().toString().contains("unneeded"));
         payload="[{\"id\":\"甲\",\"title\":\"乙\",\"sunrainCoverArt\":\"al-a\",\"starred\":true,"
                 +"\"participants\":{\"composer\":[{\"name\":\"丙\"}]}},{\"id\":\"b\",\"hasCoverArt\":true}]";

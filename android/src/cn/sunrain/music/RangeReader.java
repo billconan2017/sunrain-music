@@ -17,6 +17,8 @@ final class RangeReader implements Closeable {
     private final String bearer;
     private final byte[] block;
     private volatile boolean closed;
+    private volatile boolean rejected;
+    boolean rejected() { return rejected; }
     private volatile HttpURLConnection active;
     private long size=-1,offset=-1;
     private String prefix,version;
@@ -54,6 +56,7 @@ final class RangeReader implements Closeable {
             if (bearer!=null) c.setRequestProperty("X-ND-Authorization","Bearer "+bearer);
             int code=c.getResponseCode();
             if (code==401 || (code==403 && bearer==null)) {
+                rejected=true;
                 library.expire(bearer);
                 throw new Library.Error(Library.Issue.EXPIRED);
             }

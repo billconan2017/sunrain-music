@@ -68,6 +68,8 @@ public final class MainActivity extends Activity {
     private ImageButton videoButton;
     private TextView resumeCard, orderLabel, nextSong;
     private Exception pageFailure;
+    private Library.Bookmark resumeAfterLogin;
+    private String resumeServer="",resumeUser="";
     private Lyrics lyricText;
     private boolean lyricFailed;
     private Item lyricFor;
@@ -129,10 +131,11 @@ public final class MainActivity extends Activity {
             if (music.library != null) { library(music.library); return; }
             requests.execute(() -> {
                 Library saved = Vault.load(getApplicationContext());
+                String host=saved==null?Vault.lastServer(getApplicationContext()):saved.base;
                 post(() -> {
                     if (music == null) return;
                     if (music.library!=null) library(music.library);
-                    else if (saved == null) login(); else library(saved);
+                    else if (saved == null) showLogin(host,"",true); else library(saved);
                 });
             });
         }
@@ -473,9 +476,11 @@ public final class MainActivity extends Activity {
             });
         }
     }
-    private void login() {
+    private void showLogin(String host,String account,boolean keep) {
         CarBrowserService.setEnabled(this,false);
-        login(BuildOptions.DEFAULT_SERVER,"","",true,false,false);
+        section=Section.TRACKS;
+        query="";
+        login(host,account,"",keep,false,false);
     }
     private void login(String address,String account,CharSequence draft,boolean keep,boolean signup,boolean sent) {
         signupBack=null;
@@ -622,10 +627,18 @@ public final class MainActivity extends Activity {
                     }
                     Library loggedIn = Library.login(base,user,secret);
                     post(() -> {
-                        if (music == null) return;
+                        if (music==null || api!=null || !scroll.isAttachedToWindow()) return;
                         password.setText("");
+                        if (loggedIn.base.equals(resumeServer) && loggedIn.user.equals(resumeUser))
+                            loggedIn.bookmark=resumeAfterLogin;
+                        resumeAfterLogin=null;
+                        resumeServer=resumeUser="";
+                        Vault.rememberServer(this,loggedIn.base);
                         if (remember.isChecked()) {
-                            try { Vault.save(this,loggedIn); }
+                            try {
+                                Vault.save(this,loggedIn);
+                                if (loggedIn.bookmark!=null) Vault.remember(this,loggedIn,loggedIn.bookmark);
+                            }
                             catch (Exception e) { Vault.clear(this); toast(s(R.string.no_storage)); }
                         } else Vault.clear(this);
                         library(loggedIn);
@@ -662,7 +675,7 @@ public final class MainActivity extends Activity {
             reveal.setNextFocusUpId(name.getId());
             reveal.setNextFocusDownId(order[4].getId());
             (address.trim().isEmpty()?host:account.trim().isEmpty()?name:password).requestFocus();
-        }
+        } else if (!signup && !sent && !account.isEmpty() && draft.length()==0) password.requestFocus();
     }
     private void securityNote(TextView note,String address) {
         boolean http=address.trim().toLowerCase(Locale.ROOT).startsWith("http://");
@@ -675,34 +688,48 @@ public final class MainActivity extends Activity {
     }
     private void logout() {
         new AlertDialog.Builder(this).setTitle(s(R.string.logout_title)).setMessage(s(R.string.logout_note))
-                .setNegativeButton(s(R.string.cancel),null).setPositiveButton(s(R.string.logout),(d,i) -> {
-                    pageId++; lyricId++;
-                    if (browseRequest!=null) browseRequest.cancel();
-                    api.close();
-                    api = null;
-                    music.end();
-                    music.setLibrary(null);
-                    music.repeat = false;
-                    Vault.clear(this);
-                    cache.evictAll();
-                    pendingArt.clear();
-                    failedArt.evictAll();
-                    itemIds.clear();
-                    MediaCache.get(this).clear();
-                    section = Section.TRACKS;
-                    query = "";
-                    updating.clear();
-                    showStudio=resuming=false;
-                    resumeTicket++;
-                    lyricFor = null;
-                    lyricFailed = false;
-                    pageFailure = null;
-                    lyricText = null;
-                    items.clear();
-                    home = player = null;
-                    tintedCover = null;
-                    login();
-                }).show();
+                .setNegativeButton(s(R.string.cancel),null)
+                .setPositiveButton(s(R.string.logout),(d,i) -> returnToLogin(false)).show();
+    }
+    private void returnToLogin(boolean expired) {
+        Library previous=api;
+        if (previous==null || music==null) return;
+        pageId++; lyricId++; resumeTicket++;
+        ui.removeCallbacks(typeAhead);
+        playback.cancel();
+        enterPage=loading=hasMore=false;
+        if (browseRequest!=null) browseRequest.cancel();
+        if (chooser!=null) chooser.close();
+        if (queueSheet!=null) queueSheet.dismiss();
+        if (authorization!=null) authorization.dismiss();
+        if (video!=null) video.dismiss();
+        setAction(null);
+        api=null;
+        previous.close();
+        music.end();
+        music.setLibrary(null);
+        music.repeat=false;
+        // A rejected session must never be reloaded. Keep only a transient
+        // resume hint, and only restore it after the same account signs in.
+        resumeAfterLogin=expired?previous.bookmark:null;
+        resumeServer=expired?previous.base:"";
+        resumeUser=expired?previous.user:"";
+        Vault.clear(this);
+        cache.evictAll();
+        pendingArt.clear();
+        failedArt.evictAll();
+        itemIds.clear();
+        MediaCache.get(this).clear();
+        updating.clear();
+        showStudio=resuming=false;
+        lyricFor=null;
+        lyricFailed=false;
+        pageFailure=null;
+        lyricText=null;
+        items.clear();
+        home=player=null;
+        tintedCover=null;
+        showLogin(previous.base,expired?previous.user:"",previous.storageId!=null);
     }
     private static String formatBytes(long size) {
         return size>=1024*RangeStore.MIB?String.format(Locale.ROOT,"%.1f GiB",size/(1024.0*RangeStore.MIB)):
@@ -1025,10 +1052,7 @@ public final class MainActivity extends Activity {
         hint = put(home,text("",15,DIM,false),FILL,0,1);
         hint.setGravity(Gravity.CENTER);
         if (tv) { hint.setFocusable(true); remoteControl(hint); }
-        hint.setOnClickListener(v -> {
-            if (needsAuth()) renew(() -> library(api));
-            else select(section,query);
-        });
+        hint.setOnClickListener(v -> retryPage(false));
         list = put(home,new ListView(this),FILL,0,1);
         list.setDivider(null);
         list.setVerticalScrollBarEnabled(false);
@@ -1038,7 +1062,7 @@ public final class MainActivity extends Activity {
         list.setDefaultFocusHighlightEnabled(false);
         list.setOnItemClickListener((parent,row,index,id) -> {
             if (index==items.size()) {
-                if (footer.isEnabled() && !loading) load(true);
+                if (footer.isEnabled()) retryPage(true);
             } else if (index>=0 && index<items.size() && row instanceof Row && ((Row)row).boundItem==items.get(index))
                 playAt(index);
         });
@@ -1047,7 +1071,7 @@ public final class MainActivity extends Activity {
             songMenu(row,items.get(index));
             return true;
         });
-        footer = button(s(R.string.load_more),() -> load(true));
+        footer = button(s(R.string.load_more),() -> retryPage(true));
         // ListView may mirror its adapter's enabled state to the footer row during layout.
         // Keep the action inside a separate row so only load() can enable the button.
         FrameLayout footerRow = new FrameLayout(this);
@@ -1616,6 +1640,14 @@ public final class MainActivity extends Activity {
         return api!=null && !api.nativeAccess() && (section==Section.ARTISTS || section==Section.VIDEOS ||
                 section==Section.FAVORITES && mineIndex()!=0 || !artistId.isEmpty());
     }
+    private void retryPage(boolean more) {
+        if (api==null || loading) return;
+        switch (Library.retry(pageFailure,needsAuth())) {
+            case LOGIN: returnToLogin(true); break;
+            case VERIFY: renew(() -> library(api)); break;
+            case RELOAD: if (more) load(true); else select(section,query); break;
+        }
+    }
     private final Runnable typeAhead=() -> {
         if (search==null || api==null || !active || opened || !search.hasFocus()) return;
         String term=search.getText().toString().trim();
@@ -1695,6 +1727,7 @@ public final class MainActivity extends Activity {
     }
     private void renderPage() {
         boolean empty=items.isEmpty();
+        boolean signIn=Library.retry(pageFailure,needsAuth())==Library.Retry.LOGIN;
         playList.setVisibility(section==Section.ARTISTS || section==Section.VIDEOS?GONE:VISIBLE);
         playList.setEnabled(!empty);
         playList.setAlpha(empty?0.42f:1f);
@@ -1702,7 +1735,9 @@ public final class MainActivity extends Activity {
         hint.setVisibility(empty?VISIBLE:GONE);
         if (empty) {
             hint.setEnabled(!loading);
+            hint.setTextColor(signIn?MINT:DIM);
             if (loading) hint.setText(s(R.string.loading_library));
+            else if (signIn) hint.setText(s(R.string.expired_action));
             else if (needsAuth()) hint.setText(s(R.string.renew_prompt)+"\n"+s(R.string.renew));
             else if (pageFailure instanceof Library.Error && ((Library.Error)pageFailure).code==404)
                 hint.setText(s(R.string.server_update)+"\n"+s(R.string.retry));
@@ -1715,7 +1750,7 @@ public final class MainActivity extends Activity {
         } else {
             boolean actionable=!loading && (hasMore || pageFailure!=null);
             footer.setEnabled(actionable);
-            footer.setText(loading?s(R.string.loading):pageFailure!=null?s(R.string.failed_more):
+            footer.setText(loading?s(R.string.loading):signIn?s(R.string.sign_in_again):pageFailure!=null?s(R.string.failed_more):
                     hasMore?s(R.string.load_more):count(R.plurals.item_count,items.size()));
             footer.setTextColor(actionable?MINT:DIM);
         }
@@ -1733,6 +1768,7 @@ public final class MainActivity extends Activity {
         int ticket=++pageId, start=more?nextOffset:0, previousSize=items.size();
         int playTicket=playback.ticket();
         Library server = api;
+        long auth=server.authRevision();
         Section tab = section;
         String view=mineView;
         int playlist=mineList;
@@ -1763,6 +1799,10 @@ public final class MainActivity extends Activity {
                 post(() -> {
                     if (ticket!=pageId || api!=server) return;
                     loading=false;
+                    if (auth!=server.authRevision() && Library.expired(e)) {
+                        select(tab,term);
+                        return;
+                    }
                     if (personal && view.equals("favorites") && e instanceof Library.Error &&
                             ((Library.Error)e).code==404) {
                         legacyLikes=true;
@@ -1775,14 +1815,20 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     pageFailure=e;
-                    if (needsAuth()) items.clear();
+                    if (needsAuth() || Library.expired(e)) items.clear();
                     renderPage();
-                    if (!more && enterPage && active && !opened && getCurrentFocus()==currentTab()) focusSongs();
+                    if (active && !opened && (Library.expired(e) ||
+                            (!more && enterPage && getCurrentFocus()==currentTab()))) focusSongs();
                 });
             }
         });
     }
 
+    private void togglePlayback() {
+        if (music==null || api==null) return;
+        if (music.loginRequired()) returnToLogin(true);
+        else music.toggle();
+    }
     private void playAt(int index) {
         if (!active || music==null || api==null || index<0 || index>=items.size()) return;
         playback.cancel();
@@ -1799,6 +1845,7 @@ public final class MainActivity extends Activity {
         }
         if (item.kind==Section.VIDEOS) { playVideo(item); return; }
         if (item==music.current) {
+            if (music.loginRequired()) { returnToLogin(true); return; }
             if (!music.requested()) music.toggle();
         } else {
             startService(new Intent(this,PlaybackService.class));
@@ -1840,6 +1887,7 @@ public final class MainActivity extends Activity {
                 post(() -> {
                     if (api!=server || ticket!=resumeTicket) return;
                     resuming=false;
+                    if (Library.expired(e)) { returnToLogin(true); return; }
                     toast(problem(e));
                     refresh();
                 });
@@ -2070,7 +2118,7 @@ public final class MainActivity extends Activity {
         gap(labels,2);
         miniArtist=put(labels,line("",13,DIM,false),FILL,WRAP);
         if (wide) put(row,icon(R.drawable.prev,s(R.string.previous),() -> music.skip(-1)),54,54);
-        miniToggle=put(row,icon(R.drawable.play,s(R.string.play),() -> music.toggle()),48,48);
+        miniToggle=put(row,icon(R.drawable.play,s(R.string.play),this::togglePlayback),48,48);
         miniToggle.setColorFilter(INK);
         accent(miniToggle,24);
         put(row,icon(R.drawable.next,s(R.string.next),() -> music.skip(1)),48,48);
@@ -2265,7 +2313,7 @@ public final class MainActivity extends Activity {
         }),option,option);
         pad(repeat,12,12);
         put(controls,icon(R.drawable.prev,s(R.string.previous),() -> music.skip(-1)),0,stepSize,1);
-        bigToggle=put(controls,icon(R.drawable.play,s(R.string.play),() -> music.toggle()),toggleSize,toggleSize);
+        bigToggle=put(controls,icon(R.drawable.play,s(R.string.play),this::togglePlayback),toggleSize,toggleSize);
         pad(bigToggle,toggleSize/6,toggleSize/6);
         accent(bigToggle,toggleSize/2);
         bigToggle.setElevation(dp(6));
@@ -2666,7 +2714,8 @@ public final class MainActivity extends Activity {
         }
         for (ImageButton button : new ImageButton[]{miniToggle,bigToggle}) {
             button.setImageResource(music.requested()?R.drawable.pause:R.drawable.play);
-            button.setContentDescription(music.requested()?s(R.string.pause):s(R.string.play));
+            button.setContentDescription(s(music.loginRequired()?R.string.sign_in_again:
+                    music.requested()?R.string.pause:R.string.play));
         }
         updateRepeat();
         if (opened) showLyrics(lyricMode);

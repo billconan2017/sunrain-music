@@ -3,6 +3,7 @@ package cn.sunrain.music;
 
 import android.app.*;
 import android.content.*;
+import android.content.pm.ActivityInfo;
 import android.media.*;
 import android.os.*;
 import android.view.*;
@@ -25,8 +26,11 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
     private final FrameLayout stage;
     private final boolean tv;
     private final FrameLayout overlay;
-    private final TextView scale;
-    private boolean fill;
+    private final Activity host;
+    private final int originalOrientation;
+    private final TextView rotate;
+    private boolean orientationChanged,rotationUnavailable;
+    private int requestedDirection;
     private final SurfaceView surface;
     private final TextView status,clock;
     private final SeekBar progress;
@@ -51,6 +55,8 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         this.item=item;
         this.worker=worker;
         tv=TvMode.enabled(owner);
+        host=owner;
+        originalOrientation=owner.getRequestedOrientation();
         audio=owner.getSystemService(AudioManager.class);
         focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(attrs).setWillPauseWhenDucked(true)
@@ -66,19 +72,12 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         label.setSingleLine(true);
         label.setEllipsize(android.text.TextUtils.TruncateAt.END);
         header.addView(label,new LinearLayout.LayoutParams(0,-2,1));
-        scale=new TextView(owner);
-        scale.setGravity(Gravity.CENTER);
-        scale.setTextColor(Skin.MINT);
-        scale.setTextSize(15);
-        scale.setEnabled(false);
-        scale.setText(s(R.string.mv_fill));
-        scale.setOnClickListener(v -> {
-            if (!prepared || player==null || closed) return;
-            fill=!fill;
-            applyScale();
-            resize();
-            showControls();
-        });
+        rotate=new TextView(owner);
+        rotate.setGravity(Gravity.CENTER);
+        rotate.setTextColor(Skin.MINT);
+        rotate.setSingleLine(true);
+        rotate.setAutoSizeTextTypeUniformWithConfiguration(11,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        rotate.setOnClickListener(v -> rotateWindow());
         stage=new FrameLayout(owner);
         stage.setBackgroundColor(0xff000000);
         surface=new SurfaceView(owner);
@@ -136,7 +135,7 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
             pane.addView(controls,-1,dp(60));
             setContentView(pane);
         } else {
-            header.addView(scale,dp(78),-1);
+            header.addView(rotate,dp(88),-1);
             overlay=new FrameLayout(owner);
             overlay.addView(header,new FrameLayout.LayoutParams(-1,dp(52),Gravity.TOP));
             overlay.addView(controls,new FrameLayout.LayoutParams(-1,dp(60),Gravity.BOTTOM));
@@ -146,11 +145,14 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
                 else showControls();
             });
             stage.setOnApplyWindowInsetsListener((v,insets) -> {
-                // Only controls need cutout clearance. The image fills the window.
+                // The controls and the complete image share the safe rectangle.
+                // FrameLayout centers its children inside padding, including a
+                // notch on only one side in landscape.
                 DisplayCutout notch=Build.VERSION.SDK_INT>=28?insets.getDisplayCutout():null;
-                if (notch!=null) overlay.setPadding(notch.getSafeInsetLeft(),notch.getSafeInsetTop(),
+                if (notch!=null) stage.setPadding(notch.getSafeInsetLeft(),notch.getSafeInsetTop(),
                         notch.getSafeInsetRight(),notch.getSafeInsetBottom());
-                else overlay.setPadding(0,0,0,0);
+                else stage.setPadding(0,0,0,0);
+                resize();
                 return insets;
             });
             Window window=getWindow();
@@ -215,25 +217,59 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         immersive();
         stage.requestApplyInsets();
         stage.requestLayout();
-        stage.post(() -> { applyScale(); resize(); });
+        stage.post(this::resize);
     }
-    private void applyScale() {
-        if (tv || closed || !prepared || player==null) return;
-        // Keep the image undistorted. In Fill mode MediaPlayer crops the longer
-        // dimension, with the output Surface confined to the visible window.
+    private boolean rotationAllowed() {
+        return !tv && !rotationUnavailable && !host.isFinishing() && !host.isDestroyed() &&
+                !host.isInMultiWindowMode() && !host.isInPictureInPictureMode();
+    }
+    private boolean landscape() { return stage.getWidth()>stage.getHeight(); }
+    private void updateRotateButton() {
+        if (tv || closed) return;
+        rotate.setVisibility(rotationAllowed()?View.VISIBLE:View.GONE);
+        rotate.setText(s(landscape()?R.string.mv_portrait:R.string.mv_landscape));
+    }
+    private void rotateWindow() {
+        if (closed || !rotationAllowed()) return;
+        showControls();
+        main.removeCallbacks(verifyRotation);
+        requestedDirection=landscape()?ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT:
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
         try {
-            player.setVideoScalingMode(fill?MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING:
-                    MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT);
+            host.setRequestedOrientation(requestedDirection);
+            orientationChanged=true;
+            // A large display may silently ignore an orientation request. Keep
+            // playing at the measured size and release the ignored request.
+            main.postDelayed(verifyRotation,1800);
         } catch (RuntimeException unsupported) {
-            fill=false;
-            scale.setVisibility(View.GONE);
+            rotationUnavailable=true;
+            restoreOrientation();
+            updateRotateButton();
         }
-        scale.setText(s(fill?R.string.mv_fit:R.string.mv_fill));
+    }
+    private final Runnable verifyRotation=() -> {
+        if (closed || !orientationChanged) return;
+        if (landscape()!=(requestedDirection==ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)) {
+            rotationUnavailable=true;
+            restoreOrientation();
+        }
+        updateRotateButton();
+    };
+    private void restoreOrientation() {
+        if (!orientationChanged) return;
+        orientationChanged=false;
+        if (host.isDestroyed()) return;
+        try { host.setRequestedOrientation(originalOrientation); }
+        catch (RuntimeException ignored) { /* Orientation is controlled by the display. */ }
     }
     private void resize() {
-        if (closed || width<1 || height<1 || stage.getWidth()==0 || stage.getHeight()==0) return;
-        int[] size=VideoSession.frame(width,height,stage.getWidth(),stage.getHeight(),fill);
+        if (closed) return;
+        updateRotateButton();
+        int[] size=VideoSession.frame(width,height,
+                stage.getWidth()-stage.getPaddingLeft()-stage.getPaddingRight(),
+                stage.getHeight()-stage.getPaddingTop()-stage.getPaddingBottom());
         int w=size[0],h=size[1];
+        if (w==0 || h==0) return;
         if (surface.getLayoutParams().width!=w || surface.getLayoutParams().height!=h)
             surface.setLayoutParams(new FrameLayout.LayoutParams(w,h,Gravity.CENTER));
     }
@@ -276,7 +312,6 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
             // decoder, source and seek position, even if prepareAsync is pending.
             try {
                 player.setDisplay(holder);
-                applyScale();
                 resize();
                 syncPlayback();
                 if (prepared && !playing && !dragging)
@@ -312,11 +347,9 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
                 width=p.getVideoWidth();
                 height=p.getVideoHeight();
                 prepared=true;
-                applyScale();
                 resize();
                 status.setVisibility(View.GONE);
                 toggle.setEnabled(true);
-                scale.setEnabled(true);
                 if (tv) toggle.requestFocus();
                 progress.setMax(Math.max(1,p.getDuration()));
                 progress.setEnabled(p.getDuration()>0);
@@ -359,6 +392,7 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
             player=null;
             MediaCache.retire(detached,prepared);
         }
-        super.dismiss();
+        try { super.dismiss(); }
+        finally { restoreOrientation(); }
     }
 }

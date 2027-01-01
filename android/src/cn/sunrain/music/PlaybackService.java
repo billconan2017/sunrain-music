@@ -31,6 +31,10 @@ public final class PlaybackService extends Service {
     Item current;
     Bitmap artwork;
     private int errorId;
+    private long streamAuth;
+    boolean loginRequired() {
+        return current!=null && library!=null && errorId==R.string.expired && streamAuth==library.authRevision();
+    }
     String error() { return errorId==0?"":s(errorId); }
     boolean playing, buffering, repeat, converted;
     private boolean resumeAfterFocus, ready, foreground, wantPlay;
@@ -237,6 +241,7 @@ public final class PlaybackService extends Service {
     private void prepare(boolean mp3) {
         releasePlayer();
         errorId = 0;
+        streamAuth=library.authRevision();
         converted = mp3;
         buffering = true;
         metadata();
@@ -318,11 +323,8 @@ public final class PlaybackService extends Service {
                     } catch (Exception ex) {
                         main.post(() -> {
                             if (p!=player) return;
-                            if (ex instanceof Library.Error && ((Library.Error)ex).issue==Library.Issue.EXPIRED) {
-                                releasePlayer();
-                                errorId=R.string.expired;
-                                pause();
-                            } else fallback();
+                            if (Library.expired(ex)) expiredStream();
+                            else fallback();
                         });
                     }
                 });
@@ -363,7 +365,17 @@ public final class PlaybackService extends Service {
         main.removeCallbacks(checkpoint);
         buffering=false;
     }
+    private void expiredStream() {
+        if (library!=null && streamAuth!=library.authRevision() && wantPlay) {
+            prepare(false);
+            return;
+        }
+        releasePlayer();
+        errorId=R.string.expired;
+        pause();
+    }
     private void networkFailure() {
+        if (source!=null && source.rejected()) { expiredStream(); return; }
         if (source!=null && !ready && wantPlay) { fallback(); return; }
         releasePlayer();
         if (!wantPlay || attempts>=3 || (converted && resumePoint>0)) { failClosed(); return; }
@@ -373,6 +385,7 @@ public final class PlaybackService extends Service {
         publish();
     }
     private void failed() {
+        if (source!=null && source.rejected()) { expiredStream(); return; }
         if (source!=null && !ready && wantPlay) { fallback(); return; }
         if (!converted && !ready && resumePoint==0 && wantPlay) { prepare(true); return; }
         failClosed();
@@ -388,7 +401,7 @@ public final class PlaybackService extends Service {
     }
     void toggle() { if (wantPlay) pause(); else resume(); }
     private void resume() {
-        if (current == null) return;
+        if (current == null || loginRequired()) return;
         resumeAfterFocus = false;
         wantPlay = true;
         if (player == null) {

@@ -37,7 +37,7 @@
     <string name="http_warning">HTTP sends passwords in plain text. Use it only on a trusted local network.</string>
     <string name="https_hint">Use HTTPS for remote access. If you stay signed in, your playback credentials are encrypted on this device.</string>
     <string name="logout_title">Sign out?</string>
-    <string name="logout_note">Playback will stop. Saved sign-in details, cached songs and videos will be cleared.</string>
+    <string name="logout_note">Playback will stop. Your account, credentials and media cache will be cleared. The server address will stay on this device.</string>
     <string name="cancel">Cancel</string>
     <string name="logout">Sign out</string>
     <string name="no_browser">Install a browser to open Studio.</string>
@@ -135,7 +135,9 @@
     <string name="missing_session">The server returned incomplete sign-in details.</string>
     <string name="missing_login">Enter your username and password.</string>
     <string name="wrong_login">Incorrect username or password.</string>
-    <string name="expired">Your session has expired. Sign out, then sign in again.</string>
+    <string name="expired">Session expired. Please sign in again.</string>
+    <string name="sign_in_again">Sign in again</string>
+    <string name="expired_action">Session expired\nTap to return to sign-in</string>
     <string name="http_failure">Server error %1$d. Check the address.</string>
     <string name="too_large">The server response is too large.</string>
     <string name="api_failure">Library request failed (code %1$d).</string>
@@ -162,8 +164,8 @@
     <string name="no_video">No matching music videos</string>
     <string name="match_video">Find a video for this song</string>
     <string name="video_title">Music videos</string>
-    <string name="mv_fit">Fit</string>
-    <string name="mv_fill">Fill</string>
+    <string name="mv_landscape">Landscape</string>
+    <string name="mv_portrait">Portrait</string>
     <string name="video_error">Video failed. Check your connection and device codec support.</string>
     <string name="cache_title">Playback cache</string>
     <string name="cache_audio">Audio cache</string>

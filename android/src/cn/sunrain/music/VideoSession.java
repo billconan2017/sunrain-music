@@ -10,9 +10,9 @@ final class VideoSession {
     int request() { return resumed ? ++ticket : 0; }
     boolean current(int request) { return resumed && request!=0 && ticket==request; }
 
-    /** Fit uses a letterboxed Surface. Fill pairs the full frame with native center cropping. */
-    static int[] frame(int width,int height,int availableWidth,int availableHeight,boolean fill) {
-        if (fill) return new int[]{availableWidth,availableHeight};
+    /** Largest complete picture inside the visible area. Never crop or stretch. */
+    static int[] frame(int width,int height,int availableWidth,int availableHeight) {
+        if (width<1 || height<1 || availableWidth<1 || availableHeight<1) return new int[]{0,0};
         double factor=Math.min((double)availableWidth/width,(double)availableHeight/height);
         return new int[]{Math.max(1,(int)Math.round(width*factor)),Math.max(1,(int)Math.round(height*factor))};
     }

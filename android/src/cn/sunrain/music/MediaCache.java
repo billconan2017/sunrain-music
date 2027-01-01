@@ -41,6 +41,7 @@ final class MediaCache {
     static final class Source extends MediaDataSource {
         private final RangeReader reader;
         Source(RangeReader reader) { this.reader=reader; }
+        boolean rejected() { return reader.rejected(); }
         @Override public long getSize() throws IOException { return reader.size(); }
         @Override public int readAt(long p,byte[] b,int off,int len) throws IOException {
             return reader.readAt(p,b,off,len);
