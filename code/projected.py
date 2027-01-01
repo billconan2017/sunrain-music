@@ -2,6 +2,40 @@
 import json
 import artist_sections
 from artist_identity import for_listener,initial
+BOARD=('source','genre','decade','lang','scene')
+
+def setup_cards(db):
+    """Small subset used for category artwork. Build once; keep in sync in write_index."""
+    if db.execute("select 1 from sqlite_master where type='table' and name='xb_card_art'").fetchone():
+        return
+    if not db.execute("select 1 from sqlite_master where type='table' and name='facet_member'").fetchone():
+        return
+    # DDL and backfill must be visible together. A concurrent first boot can join
+    # an existing transaction, but never commit a parent transaction.
+    own=not db.in_transaction
+    if own:db.execute('BEGIN IMMEDIATE')
+    try:
+        if not db.execute("select 1 from sqlite_master where type='table' and name='xb_card_art'").fetchone():
+            db.execute("""CREATE TABLE xb_card_art(
+                id TEXT NOT NULL,axis TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(id,axis,value)
+                ) WITHOUT ROWID""")
+            db.execute("""INSERT OR IGNORE INTO xb_card_art
+                SELECT s.id,f.axis,f.value FROM xb_song s CROSS JOIN facet_member f ON f.id=s.id
+                WHERE s.tab='audio' AND s.cover=1 AND f.tab=s.tab AND f.axis IN (?,?,?,?,?)""",BOARD)
+            db.execute('CREATE INDEX xb_cards_by_group ON xb_card_art(axis,value,id)')
+        if own:db.commit()
+    except BaseException:
+        if own:db.rollback()
+        raise
+
+def update_cards(db,key,tab,e):
+    if not db.execute("select 1 from sqlite_master where type='table' and name='xb_card_art'").fetchone():
+        return
+    db.execute('DELETE FROM xb_card_art WHERE id=?',(key,))
+    if e and tab=='audio' and e.track.get('cover'):
+        db.executemany('INSERT OR IGNORE INTO xb_card_art VALUES(?,?,?)',
+                       ((key,axis,value) for axis in BOARD for value in e.facets.get(axis,()) if value is not None))
+
 def setup(db):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS xb_song(
@@ -25,9 +59,16 @@ def setup(db):
     CREATE TABLE IF NOT EXISTS xb_failed(id TEXT PRIMARY KEY,error TEXT);
     """)
     artist_sections.setup(db)
+    setup_cards(db)
+    # Keep list aggregates on compact index pages even on a cold media server.
+    db.execute("""CREATE INDEX IF NOT EXISTS xb_browse_summary ON
+                  xb_song(tab,album,artist,year,cover,id,lyric,duration)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS xb_browse_artist ON
+                  xb_artist_members(tab,artist_type,name,abbr,role,cover,id)""")
 def write_index(db,key,tab,e):
     from library_api import artist_visible
     if not db.execute("select 1 from sqlite_master where type='table' and name='xb_song'").fetchone():return
+    update_cards(db,key,tab,e)
     db.execute('delete from xb_credits where id=?',(key,))
     db.execute('delete from artists where id=?',(key,))
     if not e:

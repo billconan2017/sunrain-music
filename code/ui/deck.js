@@ -294,6 +294,7 @@ export function createDeck(root,{api,toast,favorite,isFavorite,artist,detail,onC
     save('queue:'+kind,{ids:s.queue.map(t=>t.id),order:order[kind], selected:s.song?.id,mode:s.mode,plan:plans[kind]})
   }
   async function restore(){
+    if(!alive()||current()||restoreEpoch)return
     const key=restoreEpoch
     const old=read('queue:audio',null)
     if(!old?.ids?.length||!Array.isArray(old.ids))return
@@ -771,7 +772,6 @@ export function createDeck(root,{api,toast,favorite,isFavorite,artist,detail,onC
   }
   engine().focus()
   engine().setVolume(+read('volume',1))
-  restore()
-  return {play,extend,next,show,hide:()=>close(),destroy,current,refresh,toggle:actions.toggle,pause:()=>engine().pause(),
+  return {restore,play,extend,next,show,hide:()=>close(),destroy,current,refresh,toggle:actions.toggle,pause:()=>engine().pause(),
     replace,reconcile,isOpen:open}
 }

@@ -39,7 +39,8 @@ _FLAGS = {
     **{'needs_'+k: "json_extract(t.meta,'$.needs_"+k+"')=1" for k in ('language','year','genre')}
 }
 _FLAG_JOIN = ' JOIN studio_flags g ON g.id=t.id '
-FILTERS = {'pending': PENDING, 'prefix': PENDING+' AND g.prefix',
+FILTERS = {'pending': PENDING, 'pending_audio': PENDING+" AND f.kind='audio'",
+           'pending_mv': PENDING+" AND f.kind='video'", 'prefix': PENDING+' AND g.prefix',
            'unresolved': PENDING+' AND NOT g.prefix',
            'rejected': "d.state='rejected'", 'published': PUBLISHED,
            'reported': REPORT, 'online': "t.has_candidate=1",
@@ -169,7 +170,9 @@ def describe(row):
                 duration=m.get('duration',0), short_flag=bool(m.get('short_flag')),
                 inferred=m.get('inferred',[]),
                 language=m.get('language',''), year=m.get('year',''), tags=m.get('tags',[]),
-                preview=row['kind']=='audio' and row['stage']==1 and (m.get('duration') or 0)>0,
+                kind=row['kind'], preview=(row['state']!='rejected' and row['stage']==1
+                    and row['kind'] in ('audio','video') and row['tab'] in ('review',row['kind'])
+                    and m.get('kind')==row['kind'] and m.get('id')==row['id']),
                 genre=m.get('genre', ''), form=row['form'], format=m.get('format', ''),
                 locks=m.get('locks', []), lyrics=row['lyric_status'], candidate=bool(row['has_candidate']),
                 file=PurePosixPath(row['path']).name)

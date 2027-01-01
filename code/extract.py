@@ -276,6 +276,18 @@ def _identity(name, tags):
         trimmed = stem[numbered.end():]
         if first(stem) not in known and (first(trimmed) in known or numbered[1].strip()):
             stem = trimmed
+    # A CD entry like "03 - title" is easy to mistake for an artist.
+    # Only discount the number when the track tag or the release corroborates it.
+    numbered_title = re.fullmatch(r'(\d{1,3})\s+[-－—–]\s+(.+)',stem)
+    if (numbered_title and title and artist and _norm(title)
+            and _norm(numbered_title[2])==_norm(title) and not _norm(artist).isdigit()):
+        number = re.fullmatch(r'(\d{1,3})(?:\s*/\s*\d+)?',_field(tags,'TRCK','tracknumber','TrackNumber'))
+        matching_disc = (_norm(artist) in anchors or
+                         (len(_norm(album))>=3 and _norm(album) in anchors))
+        if (number and 0<int(number[1])==int(numbered_title[1])) or (
+                not number and matching_disc and numbered_title[1].startswith('0')
+                and int(numbered_title[1])>0):
+            stem=numbered_title[2]
     evidence = set(anchors)
     parts = re.split(r'\s+[-－—–]\s+',stem)
     if len(parts)==1:

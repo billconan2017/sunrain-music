@@ -123,8 +123,9 @@ def upgrade_lyrics(c):
 def needed(r,m,kind):
     locks=set(m.get('locks') or ())
     if r['tab']!='audio' or not r['checked'] or r['stage']!=1 or not eligible(m) or kind in locks:return False
-    if r['edited'] and not locks:return False
-    if kind=='lyrics' and r['edited'] and locks-{'cover'}:return False
+    assisted=bool(m.get('assist_basis') and m['assist_basis']==m.get('lyric_revision'))
+    if r['edited'] and not locks and not assisted:return False
+    if kind=='lyrics' and r['edited'] and not assisted and locks-{'cover'}:return False
     if kind=='lyrics':
         return (not r['reported'] and r['lyric_status'] in ('review','none') and bool(m.get('lyric_revision'))
                 and ((not r['has_candidate'] and r['candidate'] is None) or old_candidate(r,m)))

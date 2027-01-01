@@ -53,7 +53,7 @@ LANG_CODES = {'zh': 'zh', 'zho': 'zh', 'chi': 'zh', '中文': 'zh', '国语': 'c
               'fra': 'fr', 'deu': 'de', 'spa': 'es', 'und': '', 'unknown': ''}
 FACETS = ('source', 'form', 'version', 'lang', 'decade', 'genre', 'tag', 'filter', 'scene')
 SORTS = {'default', 'title', 'artist', 'album', 'year', 'duration', 'name', 'count'}
-PARAMS = set(FACETS) | {'artist_type','mv_lang','ids','tab', 'q', 'artist', 'album', 'year_from', 'year_to', 'sort',
+PARAMS = set(FACETS) | {'compact','artist_type','mv_lang','ids','tab', 'q', 'artist', 'album', 'year_from', 'year_to', 'sort',
                         'order', 'favorite', 'page', 'limit', 'id', 'work_id', 'initial'}
 ID = re.compile('[a-f0-9]{24}')
 # No paths, internal processing logs, audit details, or raw scanner output.

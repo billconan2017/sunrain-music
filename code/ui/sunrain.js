@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {icon as I} from './icons.js'
 import {sceneArt} from './scenes.js?v=113'
-import {createDeck} from './deck.js?v=114'
-import {mount} from './studio.js?v=113'
+import {createDeck} from './deck.js?v=115'
+import {mount} from './studio.js?v=115'
 import {accounts} from './accounts-ui.js?v=113'
 
 const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)]
@@ -28,6 +28,30 @@ const roles={个人:'歌手',团体:'团体',作曲:'作曲',演奏:'演奏'}
 const lang={zh:'中文',cmn:'普通话',yue:'粤语',ja:'日语',ko:'韩语',en:'英语',zxx:'无语言内容',fr:'法语',de:'德语',es:'西班牙语'}
 let account,deck,dispose,session=0,renderNo=0,searchTimer,toastTimer,mode='login',page='',qs,active='',mine={},playing=false,last='',now='',tracks=[],facets={},visible=[],pageSize=60,total=0
 const cacheScroll=new Map()
+// A small in-memory cache belongs only to the active login. A pending read
+// and a freshly rendered page can share work, never across account changes.
+const catalogCache=new Map(),catalogRequests=new Map()
+function clearCatalog(){
+ catalogCache.clear()
+ catalogRequests.clear()
+}
+function catalogData(path,ttl=12000){
+ const item=catalogCache.get(path)
+ if(item&&item.until>performance.now())return Promise.resolve(item.data)
+ if(catalogRequests.has(path))return catalogRequests.get(path)
+ const promise=api(path).then(data=>{
+  if(catalogRequests.get(path)===promise){
+   catalogCache.delete(path)
+   catalogCache.set(path,{data,until:performance.now()+ttl})
+   if(catalogCache.size>12)catalogCache.delete(catalogCache.keys().next().value)
+  }
+  return data
+ }).finally(()=>{
+  if(catalogRequests.get(path)===promise)catalogRequests.delete(path)
+ })
+ catalogRequests.set(path,promise)
+ return promise
+}
 let queuePage=1,queuePages=1,queuePlan=null
 function pageNumber(){
  const value=Number(qs.get('p'))
@@ -40,7 +64,12 @@ async function fetchPage(plan,number){
  if(ids&&!ids.length)return {tracks:[],total:plan.ids.length,has_more:false}
  if(ids)p.set('ids',ids.join(','))
  p.set('page',ids?'1':String(number));p.set('limit',String(pageSize))
- const result=await api('/api/queue?'+p)
+ const path='/api/queue?'+p
+ const shared=!ids&&!p.has('favorite')&&!p.has('q')&&!p.has('id')
+ const data=await (shared?catalogData(path):api(path))
+ // The player enriches its current track. Do not let those changes, or an
+ // old favorite flag, leak back to a subsequent view of the same page.
+ const result=shared?{...data,tracks:data.tracks.map(t=>({...t,favorite:isFavorite(t)}))}:data
  if(ids){
   result.total=plan.ids.length
   result.has_more=number*pageSize<result.total
@@ -202,11 +231,13 @@ async function api(path,body){
  const r=await fetch(path,{cache:'no-store',headers:{...(account?{'X-Sunrain-User':enc(account.user)}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})})
  if(id!==session)throw new Error('账号状态已变更')
  const d=await r.json().catch(()=>({}))
+ if(id!==session)throw new Error('账号状态已变更')
  if(!r.ok){
   const msg=d.message||d.error||({400:'请检查填写内容',401:'账号或密码有误',403:'当前账号没有此操作权限',404:'未找到这条记录',409:'数据已变化，请刷新后重试',429:'尝试次数过多，请稍后再试'})[r.status]||'曲库暂时不可用'
   if(account&&r.status===401)reset('登录已过期，请重新登录')
   throw Object.assign(new Error(msg),{status:r.status})
  }
+ if(body&&(path.startsWith('/api/admin/')||path.startsWith('/api/review/')))clearCatalog()
  return d
 }
 function switchLogin(newMode){
@@ -219,6 +250,7 @@ function switchLogin(newMode){
  $('#message').textContent=signup?'提交用户名后，请联系管理员领取初始密码。':''
 }
 function reset(msg=''){
+ clearCatalog();screen.inert=false
  ++session;++renderNo;clearTimeout(searchTimer);dispose?.();dispose=null;deck?.destroy();deck=null
  clearTimeout(matchTimer);$('#matchBtn')?.remove();$('#themePanel')?.setAttribute('hidden','')
  enjoy={on:false,loading:false,left:0,history:[],last:''};homeCtx={};cacheScroll.clear()
@@ -245,6 +277,7 @@ $('#signin').onsubmit=async e=>{
  finally{button.disabled=$('#apply').disabled=false}
 }
 async function enter(who){
+ clearCatalog()
  ++session;account=who
  let saved='night'
  try{saved=localStorage.getItem('sr-theme')||'night'}catch(e){}
@@ -275,7 +308,7 @@ async function enter(who){
     }
     idleMatch()
     toast(j.message||'本地刮削已完成')
-    if((j.applied||j.last?.applied)&&page!=='studio')render(true)
+    if(j.applied||j.last?.applied){clearCatalog();if(page!=='studio')render(true)}
    }catch(e){idleMatch();toast(e.message||'刮削进度获取失败')}
   }
   mb.onclick=async()=>{
@@ -313,7 +346,9 @@ async function enter(who){
     }
    }
  }})
+ const enteringDeck=deck
  await render()
+ if(deck===enteringDeck)enteringDeck.restore()
 }
 function prepared(t){
  if(t.cover)ambient(t.id)
@@ -623,19 +658,22 @@ function scenesRow(keys){
 // Home shelves reuse the same real records the table shows; nothing is invented.
 let homeCtx={},heroIndex=0
 const heroPool=()=>tracks.filter(t=>t.cover)
+function heroStats(){
+ const sync=(facets.filter||[]).find(f=>f.value==='synced')?.count||0
+ const stat=(n,unit)=>n?`<span><b>${n}</b>${unit}</span>`:''
+ return stat(total,'首曲目')+stat(homeCtx.totalAlbums,'张专辑')+stat(homeCtx.totalArtists,'位个人歌手')+stat(sync,'首同步歌词')
+}
 const hue=s=>{let h=0;for(const c of String(s||''))h=(h*31+(c.codePointAt(0)||0))%360;return h}
 function heroBlock(){
  const pool=heroPool(),item=pool.length?pool[heroIndex%pool.length]:null
  if(!item)return ''
  if(!now)ambient(item.id,hue(item.artist||item.title))
  const sub=item.album&&albumKey(item.album)!==albumKey(item.title)?' · '+escape(item.album):''
- const sync=(facets.filter||[]).find(f=>f.value==='synced')?.count||0
- const stat=(n,unit)=>n?`<span><b>${n}</b>${unit}</span>`:''
  return `<section class="hero"><i class="herowash" style="background-image:url('${'/api/cover/'+enc(item.id)}')"></i><div class="heroart"><img loading="lazy" decoding="async" src="/api/cover/${enc(item.id)}" alt="">${I('Disc3',54)}</div>
  <div class="herobody"><small class="eyebrow">${I('Sparkles',14)}今日推荐</small>
  <h1>${escape(item.title)}</h1><p>${escape(item.artist||'未知歌手')}${sub}</p>
  <div class="herobtns"><button class="main-btn" data-act="heroPlay">${I('Play',15,true)}播放这首</button><button class="sub-btn" data-act="another">${I('Shuffle',15)}换一首</button></div></div>
- <div class="herostats">${stat(total,'首曲目')}${stat(homeCtx.totalAlbums,'张专辑')}${stat(homeCtx.totalArtists,'位个人歌手')}${stat(sync,'首同步歌词')}</div></section>`
+ <div class="herostats">${heroStats()}</div></section>`
 }
 // 随享卡：对标 Fung-song Plus 的 enjoy-card，放在 Hero 之下、快捷入口之上。
 function enjoyCard(){
@@ -703,6 +741,39 @@ function variety(rows){
  let i=0,j=0
  return rows.map((_,n)=>((i<sync.length&&(n%2===0||j>=other.length))?sync[i++]:other[j++]).t)
 }
+// Discovery starts closed. Album and artist groupings are expensive on a large
+// library and have no bearing on the queue, including its first playable row.
+function bindDiscovery(details){
+ const n=renderNo
+ async function shelf(kind,show,key){
+  const target=details.querySelector('[data-shelf="'+kind+'"]')
+  if(target.dataset.state)return
+  target.dataset.state='busy'
+  target.textContent=kind==='albums'?'正在加载精选专辑…':'正在加载个人歌手…'
+  try{
+   const result=await catalogData('/api/'+kind+'?limit=12',24000)
+   if(n!==renderNo||!target.isConnected)return
+   target.innerHTML=show(result[kind])
+   target.dataset.state='ready'
+   homeCtx[key]=result.total
+   const stats=screen.querySelector('.herostats')
+   if(stats)stats.innerHTML=heroStats()
+  }catch(err){
+   if(n!==renderNo)return
+   delete target.dataset.state
+   target.textContent=(kind==='albums'?'专辑':'歌手')+'暂时无法加载，请重新展开发现音乐重试。'
+  }
+ }
+ details.ontoggle=()=>{
+  if(n!==renderNo||!details.open)return
+  shelf('artists',artistShelf,'totalArtists')
+  shelf('albums',albumShelf,'totalAlbums')
+ }
+}
+function setFacets(doc){
+ facets=page==='video'?{...doc?.facets,mv_counts:doc?.mv_counts}:doc?.facets||{}
+ sceneCounts=doc?.scenes||Object.fromEntries((facets.scene||[]).map(v=>[v.value,v.count]))
+}
 function songs(){
  const vid=page==='video',sub=qs.get('artist')||qs.get('album')
  const list=mine.lists.find(l=>l.id===+qs.get('id'))
@@ -710,28 +781,33 @@ function songs(){
  const scene=qs.get('scene')
  const t=qs.get('q')?'搜索 “'+qs.get('q')+'”':sub||(Object.hasOwn(scenes,scene)&&scenes[scene])||list?.name||(filtered?'筛选结果':titles[page])
  const unit=vid?'个视频':'首'
- const cards=page==='songs'&&!sub&&!qs.get('q')&&!filtered?
+ const cards=()=>page==='songs'&&!sub&&!qs.get('q')&&!filtered?
   homeSceneOrder.filter(k=>sceneCounts[k]>=6).slice(0,10):[]
  const isHome=queuePage===1&&page==='songs'&&!sub&&!qs.get('q')&&!filtered&&!qs.get('scene')
  const homeBlock=isHome&&tracks.length?heroBlock()+`<details class="discovery">
  <summary>${I('Radio',17)}发现音乐<span>随享 · 专题 · 专辑与歌手</span>${I('ChevronDown',16)}</summary>
- ${enjoyCard()+quickTiles()+scenesRow(cards)+albumShelf(homeCtx.albums)+artistShelf(homeCtx.artists)}</details>`:''
+ ${enjoyCard()}<div data-discovery-links>${quickTiles()+scenesRow(cards())}</div>
+ <div data-shelf="albums"></div><div data-shelf="artists"></div></details>`:''
  const sorts=[['',vid?(qs.get('mv_lang')?'按歌名':'中文优先'):'默认顺序'],['title','歌名'],['artist','歌手'],['album','专辑'],['year','最新发行'],['duration','时长']]
+ function controls(){
  const hasYear=qs.get('sort')==='year'||facets.decade?.some(d=>d.value!=='__unknown__'&&d.count)
- screen.innerHTML=`${homeBlock}${mvLanguageBar()}${sourceBar()}
+ return `${mvLanguageBar()}${sourceBar()}
  <div class="head">${sub?iconBtn('ArrowLeft','返回','up'):scene?iconBtn('ArrowLeft','退出场景','leaveScene'):''}<h1>${escape(t)}</h1><small>${total} ${unit}${queuePages>1?' · 第 '+queuePage+' 页':''}</small>
  <div class="controls">
- ${!vid&&scene!=='synced'&&!cards.includes('synced')&&facets.filter?.some(f=>f.value==='synced')?'<button class="sub-btn lyric-toggle '+(qs.get('filter')==='synced'?'lit':'')+'" data-act="sync">'+I('AudioLines',17)+'同步歌词</button>':''}
+ ${!vid&&scene!=='synced'&&!cards().includes('synced')&&facets.filter?.some(f=>f.value==='synced')?'<button class="sub-btn lyric-toggle '+(qs.get('filter')==='synced'?'lit':'')+'" data-act="sync">'+I('AudioLines',17)+'同步歌词</button>':''}
  <button class="main-btn" data-act="all" ${tracks.length?'':'disabled'}>${I('Play',15,true)}${queuePage>1?'从本页播放':'播放全部'}</button>
  ${tracks.length?iconBtn('Shuffle','随机播放','shuffle'):''}
  ${!vid?`<button class="sub-btn ${filtered?'lit':''}" data-act="filter">${I('SlidersHorizontal',16)}<span>筛选</span></button>`:''}
  <label class="order${vid?' mv-order':''}" aria-label="排序">${I('ArrowUpDown',17)}${vid?sorts.find(([k])=>k===(qs.get('sort')||''))?.[1]||'中文优先':''}<select id="sort" title="排序">${sorts.filter(([k])=>(k!=='year'||hasYear)&&(!vid||k!=='album')&&!(vid&&qs.get('mv_lang')&&k==='title'&&qs.get('sort')!=='title')).map(([k,n])=>`<option value="${k}" ${(qs.get('sort')||'')===k?'selected':''}>${n}</option>`).join('')}</select></label>
  </div></div>
- <div class="applied">${Object.entries(dims).map(([k,name])=>qs.getAll(k).map(v=>`<button data-drop="${k}" data-value="${escape(v)}">${name} · ${escape(facets[k]?.find(x=>x.value===v)?.label||v)} ${I('X',13)}</button>`).join('')).join('')}</div>
+ <div class="applied">${Object.entries(dims).map(([k,name])=>qs.getAll(k).map(v=>`<button data-drop="${k}" data-value="${escape(v)}">${name} · ${escape(facets[k]?.find(x=>x.value===v)?.label||v)} ${I('X',13)}</button>`).join('')).join('')}</div>`
+ }
+ screen.innerHTML=`${homeBlock}<div data-song-controls>${controls()}</div>
  ${!tracks.length&&vid?'<div class="empty"><strong>没有符合条件的 MV</strong><p>试试其他语种、目录或关键词</p><a href="#video">查看全部 MV</a></div>':!tracks.length?empty(page==='likes'?'还没有收藏歌曲':page==='recent'?'暂无播放记录':'暂无符合条件的歌曲',page==='likes'?'点击歌曲旁的爱心即可收藏。':qs.has('scene')?'退出当前专题或调整筛选条件。':'换个条件试试。'):
  `${vid?headings.replace('<span>专辑</span>','<span>来源目录</span>'):headings}<div id="songs"></div><div id="loadMore"></div>`}${songPager()}`
  const pager=$('#songPage')
  if(pager)pager.onsubmit=e=>{e.preventDefault();change('p',pager.querySelector('input').value)}
+ function bindControls(){
  const selectedSource=$('.source-bar [data-source][aria-pressed=true]')
  if(selectedSource?.dataset.source){
   const strip=selectedSource.parentElement
@@ -741,15 +817,33 @@ function songs(){
  if(e.target.value)p.set('sort',e.target.value)
  if(e.target.value==='year')p.set('order','desc')
  goto(page,p)}
+ }
+ bindControls()
  if(tracks.length){
   visible=[];appendRows()
-  const obs=new IntersectionObserver(entries=>{if(entries[0]?.isIntersecting&&visible.length<tracks.length)appendRows()},{rootMargin:'250px'})
+  const obs=new IntersectionObserver(entries=>{if(entries[0]?.isIntersecting&&entries[0].target.isConnected&&visible.length<tracks.length)appendRows()},{rootMargin:'250px'})
   obs.observe($('#loadMore'));dispose=()=>obs.disconnect()
  }
- if(isHome)enjoyPaint()
+ if(homeBlock){bindDiscovery(screen.querySelector('.discovery'));enjoyPaint()}
+ // A delayed facet response updates just the controls, never the playing
+ // rows or the open/closed state of Discovery.
+ return ()=>{
+  const target=screen.querySelector('[data-song-controls]')
+  if(!target)return
+  const focused=target.contains(document.activeElement)?document.activeElement:null
+  target.innerHTML=controls()
+  bindControls()
+  if(focused){
+   const next=focused.id==='sort'?$('#sort'):[...target.querySelectorAll('[data-act]')].find(el=>el.dataset.act===focused.dataset.act)
+   next?.focus({preventScroll:true})
+  }
+  const stats=screen.querySelector('.herostats'),links=screen.querySelector('[data-discovery-links]')
+  if(stats)stats.innerHTML=heroStats()
+  if(links)links.innerHTML=quickTiles()+scenesRow(cards())
+ }
 }
 function appendRows(){
- const from=visible.length,more=tracks.slice(from,from+pageSize)
+ const from=visible.length,more=tracks.slice(from,from+24)
  $('#songs').insertAdjacentHTML('beforeend',more.map((t,i)=>row(t,(queuePage-1)*pageSize+from+i)).join(''))
  visible.push(...more);mark()
 }
@@ -760,6 +854,7 @@ async function artistPage(n){
  let d
  try{d=await api('/api/artist?'+new URLSearchParams({name,limit:'60'}))}
  catch(err){
+  if(n!==renderNo)return
   if(err.status===404){screen.innerHTML=empty('曲库里没有这位歌手',name);return}
   throw err
  }
@@ -789,18 +884,18 @@ async function artistPage(n){
  document.title=name+' · '+brandName
  if(tracks.length){
   visible=[];appendRows()
-  const obs=new IntersectionObserver(entries=>{if(entries[0]?.isIntersecting&&visible.length<tracks.length)appendRows()},{rootMargin:'250px'})
+  const obs=new IntersectionObserver(entries=>{if(entries[0]?.isIntersecting&&entries[0].target.isConnected&&visible.length<tracks.length)appendRows()},{rootMargin:'250px'})
   obs.observe($('#loadMore'));dispose=()=>obs.disconnect()
  }
 }
 async function explorePage(n){
  if(!screen.children.length)screen.innerHTML=skeleton()
- const [d,f]=await Promise.all([api('/api/explore'),api('/api/facets?tab=audio').catch(()=>null)])
+ const d=await catalogData('/api/explore?compact=1')
  if(n!==renderNo)return
  tracks=[];visible=[]
  screen.innerHTML=`<div class="head"><h1>分类浏览</h1><small>${d.total} 首</small></div>
- ${sourceShelf(f?.facets?.source)}
- ${d.groups.filter(g=>(g.axis!=='source'||!f?.facets?.source)&&g.items.some(it=>it.count>0)).map(g=>`<section class="shelf"><div class="shelfhead"><h2>${escape(g.title)}</h2><small class="faint">${g.items.filter(it=>it.count).length} 类</small></div>
+ ${sourceShelf(d.groups.find(g=>g.axis==='source')?.items)}
+ ${d.groups.filter(g=>g.axis!=='source'&&g.items.some(it=>it.count>0)).map(g=>`<section class="shelf"><div class="shelfhead"><h2>${escape(g.title)}</h2><small class="faint">${g.items.filter(it=>it.count).length} 类</small></div>
   <div class="egrid">${g.items.filter(it=>it.count).map(it=>`<button class="ecard" data-axis="${escape(g.axis)}" data-value="${escape(it.value)}" title="${escape(it.label)} · ${it.count} 首">
    <span class="eart">${it.cover_id?`<img loading="lazy" decoding="async" src="/api/cover/${enc(it.cover_id)}" alt="">`:I('Disc3',20)}</span>
    <b>${escape(it.label)}</b><small>${it.count} 首</small></button>`).join('')}</div></section>`).join('')}
@@ -824,6 +919,10 @@ async function render(restore=false){
  $('.finder').hidden=page==='studio'
  screen.className=page==='studio'?'manage':''
  const y=restore?(cacheScroll.get(active)??scrollY):0
+ screen.inert=page!=='studio'
+ const loading=setTimeout(()=>{
+  if(n===renderNo&&screen.inert)screen.innerHTML=skeleton()
+ },130)
  try{
   if(page==='studio'){
    screen.replaceChildren()
@@ -833,7 +932,7 @@ async function render(restore=false){
      else toast('该条目暂不可播放')
     }catch(err){toast(err.message)}
    }
-   dispose=mount(screen,{api,refresh:()=>{deck.reconcile().catch(()=>toast('播放列表更新失败，请刷新网页'))},pausePlayback:()=>deck.pause(),toast,accounts:openAccounts,play,trackId:qs.get('edit')})
+   dispose=mount(screen,{api,refresh:()=>{clearCatalog();deck.reconcile().catch(()=>toast('播放列表更新失败，请刷新网页'))},pausePlayback:()=>deck.pause(),toast,accounts:openAccounts,play,trackId:qs.get('edit')})
   }else if(page==='artists'||page==='albums'){
    const p=new URLSearchParams(qs);p.set('page',p.get('p')||1);p.delete('p');p.set('limit',48)
    if(page==='artists'){p.set('artist_type',artistType());p.set('sort','count');p.set('order','desc')}
@@ -848,27 +947,32 @@ async function render(restore=false){
    if(page==='likes')p.set('favorite','1')
    p.set('tab',page==='video'?'video':'audio')
    const number=pageNumber()
-   const homeish=number===1&&page==='songs'&&!qs.has('artist')&&!qs.has('album')&&!qs.get('q')&&!qs.get('scene')&&!Object.keys(dims).some(k=>qs.has(k))
    if(!screen.children.length)screen.innerHTML=skeleton()
    const ids=page==='recent'?mine.recent:page==='list'?(mine.lists.find(l=>l.id===+qs.get('id'))?.ids||[]):null
    const mix=page==='songs'&&!qs.has('sort')&&!qs.get('artist')&&!qs.get('album')&&!qs.get('q')&&qs.get('scene')!=='recent'
    const plan={query:p.toString(),ids:ids?.slice(),mix}
    // Directory shortcuts always use library totals; re-count inside the filter sheet only.
-   const jobs=[fetchPage(plan,number),api('/api/facets?tab='+p.get('tab'))]
-   if(homeish)jobs.push(api('/api/albums?'+new URLSearchParams({limit:12})),api('/api/artists?'+new URLSearchParams({limit:12,artist_type:'solo',sort:'count',order:'desc'})))
-   const [r,f,al,ar]=await Promise.all(jobs)
+   const queue=fetchPage(plan,number)
+   let known
+   const summary=catalogData('/api/facets?tab='+p.get('tab')).then(data=>known=data,()=>null)
+   const r=await queue
    if(n!==renderNo)return
-   facets=page==='video'?{...f.facets,mv_counts:f.mv_counts}:f.facets;tracks=r.tracks;total=r.total??tracks.length
+   setFacets(known)
+   tracks=r.tracks;total=r.total??tracks.length
    queuePages=Math.max(1,Math.ceil(total/pageSize),r.has_more?number+1:1)
    if(number>queuePages){const q=new URLSearchParams(qs);q.set('p',queuePages);return goto(page,q,true)}
    queuePage=number;queuePlan=plan
-   homeCtx=homeish?{albums:al?.albums,artists:ar?.artists,totalAlbums:al?.total,totalArtists:ar?.total}:{}
-   sceneCounts=f.scenes||Object.fromEntries((facets.scene||[]).map(v=>[v.value,v.count]))
-   songs()
+   homeCtx={}
+   const updateControls=songs()
+   if(!known)summary.then(data=>{
+    if(n!==renderNo||!data)return
+    setFacets(data);updateControls()
+   })
    while(y>document.body.scrollHeight-innerHeight&&visible.length<tracks.length&&$('#songs'))appendRows()
   }
   if(n===renderNo)scrollTo(0,y)
  }catch(err){if(n===renderNo)screen.innerHTML=empty('暂时无法加载',err.message)}
+ finally{clearTimeout(loading);if(n===renderNo)screen.inert=false}
 }
 screen.addEventListener('click',async e=>{
  if(page==='studio')return
@@ -911,7 +1015,18 @@ screen.addEventListener('click',async e=>{
   if(a==='another'){heroIndex++;$('.hero').outerHTML=heroBlock();return}
   if(d.openAlbum)return goto('songs',{album:d.openAlbum})
   if(d.openArtist)return goto('artist',{name:d.openArtist,...(page==='artists'?{from:qs.toString()}:{})})
-  if(a==='filter')return filters()
+  if(a==='filter'){
+   if(!facets.form){
+    const n=renderNo
+    el.disabled=true
+    try{
+     const data=await catalogData('/api/facets?tab=audio')
+     if(n!==renderNo||sheet.open)return
+     setFacets(data)
+    }finally{el.disabled=false}
+   }
+   return filters()
+  }
   if(a==='sync')return change('filter',qs.get('filter')==='synced'?'':'synced')
   if(a==='all'||a==='shuffle')return playPage(0,a==='shuffle')
   if(a==='enjoyStart')return enjoyStart(enjoy.on)

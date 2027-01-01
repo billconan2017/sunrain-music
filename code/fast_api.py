@@ -53,9 +53,19 @@ def axis_data(c,q,user):
                 facets={k:facet_rows(k,counts[k]) for k in FACETS})
 
 def public(c,rows,user):
-    out=[];fav={r[0] for r in c.execute('SELECT id FROM favorites WHERE user=?',(user,))}
+    rows=list(rows)
+    if not rows:return []
+    out=[]
+    ids=[r['id'] for r in rows]
+    fav={r[0] for r in c.execute('SELECT id FROM favorites WHERE user=? AND id IN ('+marks(ids)+')',[user,*ids])}
+    sizes={}
+    for tab in {r['tab'] for r in rows}:
+        buckets=list({r['bucket'] for r in rows if r['tab']==tab})
+        sizes.update({(tab,key):n for key,n in c.execute(
+            'SELECT bucket,count(*) FROM xb_song WHERE tab=? AND bucket IN ('+marks(buckets)+') GROUP BY bucket',
+            [tab,*buckets])})
     for r in rows:
-        count=val(c,'SELECT count(*) FROM xb_song WHERE tab=? AND bucket=?',(r['tab'],r['bucket']))
+        count=sizes.get((r['tab'],r['bucket']),1)
         out.append(dict(for_listener(json.loads(r['doc'])),favorite=r['id'] in fav,version_count=count,versions_verified=bool(r['verified'])))
     return out
 
@@ -188,20 +198,43 @@ def build(c,req,res):
     if res=='explore':
         q=Query(req);q.tab='audio';q.limit=12
         axes=axis_data(c,q,req['user']);board=[]
+        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='xb_card_art'").fetchone():
+            # One seek per visible category instead of walking every song for each axis.
+            art=c.execute("""SELECT f.axis,f.value,(SELECT a.id FROM xb_card_art a
+                       WHERE a.axis=f.axis AND a.value=f.value ORDER BY a.id LIMIT 1)
+                       FROM facet_count f WHERE f.tab='audio' AND f.n>0 AND
+                       f.axis IN ('source','genre','decade','lang','scene')""")
+        else:
+            art=c.execute("""SELECT f.axis,f.value,min(s.id) FROM xb_song s CROSS JOIN facet_member f ON s.id=f.id
+                         WHERE s.tab='audio' AND s.cover=1 AND f.tab=s.tab GROUP BY f.axis,f.value""")
+        covers={(axis,value):key for axis,value,key in art if key}
         for axis,title in (('source','按来源目录'),*EXPLORE_AXES):
             items=axes['facets'][axis]
-            covers=dict(c.execute("""SELECT f.value,min(s.id) FROM xb_song s CROSS JOIN facet_member f ON s.id=f.id
-                   WHERE s.tab='audio' AND s.cover=1 AND f.axis=? GROUP BY f.value""",(axis,)))
-            for item in items:item['cover_id']=covers.get(item['value'],'')
+            for item in items:item['cover_id']=covers.get((axis,item['value']),'')
             board.append(dict(axis=axis,title=title,items=items))
-        return dict(total=axes['total'],groups=board,**{k:groups(c,q,req['user'],k)[k] for k in ('artists','albums')})
+        result=dict(total=axes['total'],groups=board)
+        if req.query.get('compact')!='1':
+            result.update({k:groups(c,q,req['user'],k)[k] for k in ('artists','albums')})
+        return result
     return library(c,req,res)
+
+def shared_summary_key(res,params):
+    # No personalized queries, arbitrary filters, unpublished tabs or duplicate keys.
+    if res=='stats' and not params:return ('stats',)
+    if res not in ('albums','artists') or len(params)!=len(set(params.keys())):return
+    p=dict(params)
+    if p.get('limit') not in ('12','48') or p.get('tab','audio')!='audio':return
+    if p.pop('page','1')!='1':return
+    if p.get('sort','count')!='count' or p.get('order','desc')!='desc':return
+    if res=='artists' and p.pop('artist_type','solo')!='solo':return
+    if set(p)-{'tab','limit','sort','order'}:return
+    return (res,int(p['limit']))
 
 def attach(app,db,guard=None):
     artist_sections.setup(db)
     db.execute('CREATE INDEX IF NOT EXISTS xb_av_identity ON xb_song(tab,title,artist)')
     sem=asyncio.Semaphore(3)
-    cards={}
+    cards={};locks={}
     def read(req,res):
         with closing(connect(True)) as c:
             c.execute('PRAGMA temp_store=FILE')
@@ -211,14 +244,17 @@ def attach(app,db,guard=None):
         async def get(req):
             if guard:guard()
             # Only shared, published summaries. No favorites or personalized data in this cache.
-            cacheable=(res in ('albums','artists') and list(req.query.items())==[('limit','12')])
-            if cacheable and res in cards and cards[res][0]>time.monotonic():
-                return web.json_response(dict(cards[res][1],user=req['user']))
-            async with sem:
-                result=await asyncio.to_thread(read,req,res)
-                if cacheable:
-                    cards[res]=(time.monotonic()+24,{k:v for k,v in result.items() if k!='user'})
-                return web.json_response(result)
+            key=shared_summary_key(res,req.query)
+            if not key:
+                async with sem:return web.json_response(await asyncio.to_thread(read,req,res))
+            async with locks.setdefault(key,asyncio.Lock()):
+                if key not in cards or cards[key][0]<=time.monotonic():
+                    async with sem:
+                        result=await asyncio.to_thread(read,req,res)
+                    cards[key]=(time.monotonic()+20,{k:v for k,v in result.items() if k!='user'})
+                doc=dict(cards[key][1])
+                if res!='stats':doc['user']=req['user']
+                return web.json_response(doc)
         return get
     for res in ('tracks','queue','facets','artists','albums','works','artist','explore','stats','enjoy','genres'):
         app.router.add_get('/api/'+res,endpoint(res))

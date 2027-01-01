@@ -227,9 +227,20 @@ def build():
         c=json.loads(raw)
         if c['basis']!=t['lyric_revision'] or c['id']!=k or t['lyric_status'] in ('synced','static'):raise web.HTTPNotFound()
         return reply(user=req['user'],match_note=c.get('match_note',''),**{f:c[f] for f in ('id','status','lines','provider','revision','record_id','offset_ms')})
+    # Keep cold cover reads off the event loop and leave room for streaming.
+    art_slots=asyncio.Semaphore(2)
+    def load_art(key):
+        rd=connect(True)
+        try:
+            return rd.execute("""SELECT a.bytes FROM tracks t JOIN files f ON f.id=t.id
+                JOIN artwork a ON a.k=t.cover_key
+                WHERE t.id=? AND t.tab IN ('audio','video') AND f.kind=t.tab
+                  AND f.stage=1 AND json_extract(t.meta,'$.review')=0""",(key,)).fetchone()
+        finally:rd.close()
     async def cover(req):
-        record=resolve(req.match_info['key'])
-        data=db.execute('select bytes from artwork where k=?',(record['cover_key'],)).fetchone()
+        key=req.match_info['key']
+        if not re.fullmatch('[a-f0-9]{24}',key):raise web.HTTPNotFound()
+        async with art_slots:data=await asyncio.to_thread(load_art,key)
         if not data:raise web.HTTPNotFound()
         return web.Response(body=data[0],content_type='image/jpeg')
     async def stream(req):
@@ -240,8 +251,9 @@ def build():
         key=req.match_info['key']
         if not re.fullmatch('[a-f0-9]{24}',key):raise web.HTTPNotFound()
         record=db.execute("""SELECT f.path,f.sig,f.ver,t.meta FROM files f JOIN tracks t USING(id)
-            WHERE f.id=? AND f.stage=1 AND f.kind='audio' AND t.tab IN ('review','audio')
-              AND json_extract(t.meta,'$.kind')='audio' AND json_extract(t.meta,'$.id')=f.id""",(key,)).fetchone()
+            WHERE f.id=? AND f.stage=1 AND f.kind IN ('audio','video') AND t.tab IN ('review',f.kind)
+              AND json_extract(t.meta,'$.kind')=f.kind AND json_extract(t.meta,'$.id')=f.id
+              AND NOT EXISTS (SELECT 1 FROM studio_decision d WHERE d.id=f.id AND d.state='rejected')""",(key,)).fetchone()
         if record is None:raise web.HTTPNotFound()
         return await send_stream(req,key,lambda:isvalid(req['token']),record)
     async def send_stream(req,key,valid,record=None):

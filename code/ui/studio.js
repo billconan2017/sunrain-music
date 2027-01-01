@@ -19,7 +19,7 @@ const icons = {
 const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+icons[name]+'"/></svg>'
 const esc = value => String(value??'').replace(/[&<>"']/g, c => '&#'+c.charCodeAt(0)+';')
 const fields = {title:'曲名',artist:'歌手',album:'专辑',composer:'作曲',language:'语种',year:'年份',genre:'风格',form:'形态',tags:'场景与版本标签（顿号分隔）'}
-const groups = {pending:'待审核',prefix:'数字开头的署名冲突',unresolved:'其他待审核',published:'已入库',language:'语种待核实',year:'年份待核实',genre:'风格待核实',inferred:'推断分类',short:'短曲目待检查',suspect:'可疑流派标签',reported:'歌词反馈',online:'候选歌词待核实',missing:'联网未匹配',lyrics:'已有歌词',rejected:'已驳回',all:'全部记录'}
+const groups = {pending:'待审核',pending_audio:'待审核歌曲',pending_mv:'待审核视频',prefix:'数字开头的署名冲突',unresolved:'其他待审核',published:'已入库',language:'语种待核实',year:'年份待核实',genre:'风格待核实',inferred:'推断分类',short:'短曲目待检查',suspect:'可疑流派标签',reported:'歌词反馈',online:'候选歌词待核实',missing:'联网未匹配',lyrics:'已有歌词',rejected:'已驳回',all:'全部记录'}
 const labels = {pending:'待审核',rejected:'已驳回',published:'已入库'}
 const lyric = {synced:'同步歌词',static:'静态歌词',none:'暂无歌词',review:'歌词待核对'}
 const actions = {accept_numeric:'批量确认数字署名',accept:'通过入库',reject:'驳回',reopen:'重新送审',edit:'保存修改',hide_lyrics:'隐藏歌词',verify_lyrics:'确认歌词',reindex:'重建检索',undo:'撤销批次',confirm_candidate:'发布歌词',dismiss_candidate:'放弃候选',approve_cover:'批准封面'}
@@ -30,7 +30,7 @@ const choices = {
 }
 const clock = seconds => [Math.floor(seconds/60),Math.floor(seconds%60)].map(n=>String(n).padStart(2,'0')).join(':')
 const describeInferred = item => (item.inferred||[]).map(k=>k==='tags'?'标签':fields[k]).filter(Boolean).join('、')
-const bulkActions = {pending:['accept','reject'],prefix:['accept','reject'],unresolved:['accept','reject'],rejected:['reopen']}
+const bulkActions = {pending:['accept','reject'],pending_audio:['accept','reject'],pending_mv:['accept','reject'],prefix:['accept','reject'],unresolved:['accept','reject'],rejected:['reopen']}
 const uid = () => [...crypto.getRandomValues(new Uint8Array(16))].map(n=>n.toString(16).padStart(2,'0')).join('')
 const date = value => new Date(value*1000).toLocaleString('zh-CN',{hour12:false})
 const btn = (name,label,type='') => '<button type="button" class="st-btn '+type+'" data-action="'+name+'">'+label+'</button>'
@@ -135,44 +135,151 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
   }
   refreshScan()
   const modal=find('dialog')
-  let audio,timer
+  // One private preview per studio. Keep it independent of the listener's queue
+  // and only attach a source after an explicit click.
+  let audio,heard,timer,pendingCue,activeLine
+  const playerPanel = (r,inDrawer=false) =>
+    '<div class="st-audition" role="group" aria-label="审核试听" '+(inDrawer?'':'hidden')+'>'+
+    (inDrawer?btn('preview',icon('play')+(r.kind==='video'?'听音轨':'试听'),'st-audition-toggle'):'')+
+    '<span data-audition-time>00:00</span><input type="range" min="0" max="1" step="0.1" value="0" aria-label="试听进度" disabled>'+
+    '<span data-audition-end>'+(r.duration?clock(r.duration):'--:--')+'</span>'+
+    (inDrawer?'':'<button type="button" class="st-btn st-audition-close" data-action="stop-preview" aria-label="停止试听">'+icon('x')+'</button>')+'</div>'
+  const listButton = (r,i) => r.preview?
+    '<button type="button" class="st-audition-toggle" data-listen="'+i+'" aria-pressed="false">'+icon('play')+(r.kind==='video'?'听音轨':'试听')+'</button>':''
+  function activeRow(){
+    return heard?query('.st-record[data-key="'+CSS.escape(heard.id)+'"]'):null
+  }
+  function renderPlayback(){
+    const row=activeRow(),running=audio&&!audio.paused&&!audio.ended
+    row?.classList.toggle('st-heard',!!audio)
+    const buttons=[row?.querySelector('[data-listen]')]
+    if(modal.open&&heard?.id===current?.id)buttons.push(query('[data-action="preview"]'))
+    for(const button of buttons){
+      if(!button)continue
+      button.setAttribute('aria-pressed',String(!!running))
+      button.innerHTML=running?icon('pause')+'暂停':icon('play')+(audio?'继续':heard?.kind==='video'?'听音轨':'试听')
+    }
+    const panel=row?.querySelector('.st-audition')
+    if(panel)panel.hidden=!audio
+  }
+  function highlight(ms){
+    if(!modal.open||!heard||heard.id!==current?.id)return
+    const lines=find('preview')?.querySelectorAll('[data-cue]')
+    if(!lines?.length)return
+    let lo=0,hi=lines.length
+    while(lo<hi){
+      const mid=(lo+hi)>>1
+      if(Number(lines[mid].dataset.cue)<=ms)lo=mid+1
+      else hi=mid
+    }
+    const line=lines[lo-1]
+    if(activeLine===line)return
+    activeLine?.removeAttribute('aria-current')
+    activeLine=line
+    if(line){
+      line.setAttribute('aria-current','true')
+      const pane=find('preview')
+      if(!pane.matches(':hover,:focus-within')&&Date.now()>(pane.manualUntil||0)){
+        pane.scrollTop=line.offsetTop-(pane.clientHeight-line.offsetHeight)/2
+      }
+    }
+  }
+  function renderTime(){
+    if(!audio)return
+    const now=audio.currentTime||0, end=Number.isFinite(audio.duration)?audio.duration:heard.duration||0
+    const panel=(modal.open?modal:activeRow())?.querySelector('.st-audition')
+    if(panel){
+      const seek=panel.querySelector('input')
+      seek.disabled=!end||!audio.readyState
+      seek.max=String(end||1)
+      seek.value=String(now)
+      seek.setAttribute('aria-valuetext',clock(now))
+      panel.querySelector('[data-audition-time]').textContent=clock(now)
+      panel.querySelector('[data-audition-end]').textContent=end?clock(end):'--:--'
+    }
+    highlight(now*1000)
+  }
   function stopPreview(){
     clearTimeout(timer)
     if(!audio)return
     const old=audio
     audio=null
+    renderPlayback()
+    activeLine?.removeAttribute('aria-current')
+    activeLine=heard=pendingCue=null
     old.pause()
     old.removeAttribute('src')
     old.load()
-    const button=query('[data-action="preview"]')
-    if(button)button.innerHTML=icon('play')+'试听 3 秒'
-  }
-  function listen(){
-    if(audio){stopPreview();return}
-    if(!current?.preview||!modal.open)return
-    pausePlayback?.()
-    const player=audio=new Audio()
-    const button=query('[data-action="preview"]')
-    button.innerHTML=icon('pause')+'停止试听'
-    find('error').textContent=''
-    const fail=()=>{
-      if(audio!==player)return
-      stopPreview()
-      find('error').textContent='暂时无法试听，请检查文件和登录状态。'
+    old.remove()
+    const panel=modal.querySelector('.st-audition')
+    if(panel){
+      const seek=panel.querySelector('input')
+      seek.value='0';seek.disabled=true
+      panel.querySelector('[data-audition-time]').textContent='00:00'
     }
-    player.addEventListener('error',fail)
-    player.addEventListener('ended',()=>{if(audio===player)stopPreview()})
-    player.addEventListener('playing',()=>{
-      if(audio!==player)return
-      clearTimeout(timer)
-      timer=setTimeout(stopPreview,3000)
-    },{once:true})
-    player.addEventListener('timeupdate',()=>{if(audio===player&&player.currentTime>=3)stopPreview()})
-    timer=setTimeout(fail,12000)
-    player.src='/api/studio/preview/'+encodeURIComponent(current.id)
-    player.play().catch(fail)
   }
-  modal.addEventListener('close',stopPreview)
+  function seekTo(sec){
+    if(!audio||!Number.isFinite(sec))return
+    if(!audio.readyState){pendingCue=sec;return}
+    const end=audio.duration
+    audio.currentTime=Math.max(0,Number.isFinite(end)?Math.min(end,sec):sec)
+    renderTime()
+  }
+  function failPlayback(player){
+    if(audio!==player)return
+    const message=heard.kind==='video'?'浏览器无法试听此视频音轨，请检查视频格式或登录状态。':'暂时无法试听，请检查文件格式或登录状态。'
+    stopPreview()
+    if(modal.open)find('error').textContent=message
+    else toast(message)
+  }
+  function listen(r,sec){
+    if(!r?.preview||released)return
+    if(heard&&heard.id!==r.id)stopPreview()
+    if(audio&&!audio.paused&&sec===undefined){
+      clearTimeout(timer)
+      audio.pause()
+      renderPlayback()
+      return
+    }
+    pausePlayback?.()
+    if(!audio){
+      heard=r
+      const player=audio=new Audio()
+      player.hidden=true
+      player.dataset.st='audition'
+      host.append(player)
+      const when=(event,callback)=>player.addEventListener(event,()=>{
+        if(player===audio)callback()
+      })
+      when('error',()=>failPlayback(player))
+      when('ended',stopPreview)
+      when('loadedmetadata',()=>{
+        if(pendingCue!=null){seekTo(pendingCue);pendingCue=null}
+        renderTime()
+      })
+      when('durationchange',renderTime)
+      when('timeupdate',renderTime)
+      when('playing',()=>{clearTimeout(timer);renderPlayback()})
+      when('pause',()=>{clearTimeout(timer);renderPlayback()})
+      player.src='/api/studio/preview/'+encodeURIComponent(r.id)
+    }
+    if(modal.open)find('error').textContent=''
+    if(sec!==undefined)seekTo(sec)
+    if(audio.paused){
+      const player=audio
+      clearTimeout(timer)
+      timer=setTimeout(()=>failPlayback(player),20000)
+      player.play().catch(error=>{
+        if(error.name!=='AbortError')failPlayback(player)
+      })
+    }
+    renderPlayback()
+    renderTime()
+  }
+  host.addEventListener('input',e=>{
+    if(e.target.matches('.st-audition input[type=range]'))seekTo(e.target.valueAsNumber)
+  })
+  modal.addEventListener('close',()=>{if(!modal.open){++detailSeq;stopPreview()}})
   document.addEventListener('sunrain:playback',stopPreview)
   function metrics(c){
     find('metrics').innerHTML=[
@@ -208,7 +315,7 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
     metrics(data.counts)
     rows=data.items
     const notes={
-      pending:'逐条核对或按组处理。批量操作可在操作记录中撤销。',
+      pending:'可直接试听歌曲和视频音轨，核对后再入库。',
       prefix:'数字可能属于署名。仅保留与文件名吻合的完整署名，不统一替换为某个歌手。',
       language:'缺少可靠的演唱语言。用试听和版本资料核实，文字所属语系不能证明演唱方言。',
       year:'年份证据不足。请核对当前版本的发行年，不要用下载或合集打包时间。',
@@ -216,13 +323,18 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
       inferred:'查看分类依据，确认后可手动锁定对应字段。',
       short:'时长较短，也可能是正常短曲。试听核对前不会视为损坏或移除。',
       suspect:'流派高度集中或像内部编号。仅将确认无误的值锁定，错误的值可以清空。',
-      online:'候选歌词需核对录音版本与语种。',
+      online:'点击试听对照录音。打开核对页，点击带时间的歌词可跳转到对应位置。',
       missing:'已查询，未找到足够可信的歌词或封面。不会替换现有内容。',
       rejected:'已从审核列表隐藏，仍可随时重新送审。',
       reported:'核对反馈后，可隐藏错配歌词或确认当前歌词。'
     }
     find('about').textContent=notes[section]||''
-    if((section==='pending'||section==='prefix')&&data.counts.prefix){
+    if(['pending','pending_audio','pending_mv'].includes(section)){
+      const filters=[['pending','全部'],['pending_audio','歌曲'],['pending_mv','视频']]
+      find('about').insertAdjacentHTML('beforeend','<div class="st-segment" role="group" aria-label="待审核类型">'+
+        filters.map(([value,title])=>'<button type="button" data-group="'+value+'" aria-pressed="'+(value===section)+'">'+title+' '+(data.counts[value]||0)+'</button>').join('')+'</div>')
+    }
+    if((section==='pending'||section==='prefix'||section==='pending_audio')&&data.counts.prefix){
       find('about').insertAdjacentHTML('beforeend',btn('numeric','预览全部数字署名 · '+data.counts.prefix,'st-batch'))
     }
     find('content').innerHTML=!rows.length?'<p class="st-empty">'+(q?'没有符合条件的记录':'这个分组暂时没有记录')+'</p>':`
@@ -234,12 +346,16 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
         const summary=(r.inferred||[]).filter(k=>k!=='tags').map(k=>r[k]).filter(Boolean).join(' · ')
         const groupIssue={suspect:r.genre+' · 待核实',short:clock(r.duration)+' · 待检查',reported:'歌词反馈',inferred:(summary||describeInferred(r))+' · 推断',language:'语种待核实',year:'年份待核实',genre:'风格待核实'}
         const reason=r.state==='pending'?r.reason:r.state==='rejected'?r.comment:groupIssue[section]||(r.candidate?'候选歌词':lyric[r.lyrics]||labels[r.state])
-        return `<div class="st-grid st-record">
+        return `<div class="st-grid st-record" data-key="${esc(r.id)}">
           <input type="checkbox" aria-label="选择 ${esc(r.title)}" data-entry="${i}"/>
           <button type="button" data-detail="${i}" class="st-summary"><b>${esc(r.title||'缺少曲名')}</b><small>${esc(r.artist||'缺少歌手')}</small></button>
           <span class="st-filename" title="${esc(r.file)}">${esc(r.file)}</span>
           <span class="st-reason ${r.state==='pending'||section==='suspect'?'st-attention':''}">${esc(reason)}</span>
-          <button type="button" data-detail="${i}" class="st-link">${r.state==='published'?'编辑':'核对'}${icon('next')}</button>
+          <div class="st-record-actions">
+            ${listButton(r,i)}
+            <button type="button" data-detail="${i}" class="st-link">${r.state==='published'&&!r.candidate?'编辑':'核对'}${icon('next')}</button>
+          </div>
+          ${r.preview?playerPanel(r):''}
         </div>`
       }).join('')}`
     pager(data)
@@ -316,6 +432,7 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
     const n=++seq
     clearTimeout(delay)
     ++detailSeq
+    stopPreview()
     if(next!==section){q='';find('search').querySelector('input').value=''}
     section=next
     page=number
@@ -344,16 +461,18 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
       if(!released&&n===seq)find('content').innerHTML='<p class="st-empty">'+esc(e.message||'无法读取管理数据')+' '+btn('sync','重试')+'</p>'
     }
   }
-  function dialog(title,content,footer,compact=false){
-    stopPreview()
+  function dialog(title,content,footer,compact=false,track=null){
+    if(!track?.preview||track.id!==heard?.id)stopPreview()
     modal.classList.toggle('st-compact',compact)
     modal.innerHTML=`<div class="st-dialog-wrap">
       <div class="st-dialog-head"><h2 id="st-title">${esc(title)}</h2><button type="button" data-action="close" aria-label="关闭">${icon('x')}</button></div>
+      ${track?.preview?playerPanel(track,true):''}
       <div class="st-detail">${content}</div>
       <div class="st-error" data-st="error" role="alert"></div>
       <div class="st-dialog-buttons">${footer}</div>
     </div>`
     if(!modal.open)modal.showModal()
+    if(audio){renderPlayback();renderTime()}
     modal.querySelector('.st-detail').scrollTop=0
   }
   const memo='<label class="st-note">审核说明<input maxlength="240" data-st="note" placeholder="驳回时必填，其他操作选填"/></label>'
@@ -404,8 +523,9 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
       let buttons=rejected?btn('single-reopen','重新送审','st-primary'):active?cancel+btn('single-edit','保存更改','st-primary'):
         btn('single-reject','驳回','st-danger')+btn('single-edit','保存草稿')+btn('single-accept','确认入库','st-primary')
       const proof=`<div class="st-proof">
-        <b>${esc(r.reason||labels[r.state])}</b>
-        ${r.preview?`<div class="st-listen">${btn('preview',icon('play')+'试听 3 秒')}<span>${clock(r.duration)}${r.short_flag?' · 时长较短':''}</span>${active&&play?btn('play','完整播放','st-link'):''}</div>`:''}
+        <b>${esc(r.reason||labels[r.state])}${active&&play&&r.kind==='audio'?btn('play','前往播放器','st-link'):''}</b>
+        ${!r.preview&&!rejected?'<span>试听</span><p>当前文件尚不可播放</p>':''}
+        ${r.duration?'<span>时长</span><p>'+clock(r.duration)+(r.short_flag?' · 时长较短':'')+'</p>':''}
         <span>文件名</span><p>${esc(r.file)}</p>
         <span>上级目录</span><p>${esc(r.folder||'—')}</p>
         <span>原始记录</span><p>${esc([r.original.artist,r.original.title,r.original.album,r.original.genre].filter(Boolean).join(' · '))}</p>
@@ -413,7 +533,7 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
       </div>`
       const lyricBox=r.candidate?`<div class="st-lyrics">
           <b>候选歌词 · 仅管理员可见</b>
-          <p>请对照该录音核实文本与时间轴，并在上方填写演唱语种。发布时会同时锁定语种和歌词。</p>
+          <p>请对照录音核实文本和时间轴，并在下方填写演唱语种。发布时会同时锁定语种和歌词。</p>
           <div class="st-preview" data-st="preview">正在读取候选…</div>
           <div>${btn('single-dismiss_candidate','放弃候选')}${btn('single-confirm_candidate','确认语种并发布','st-primary')}</div>
         </div>`:active&&['synced','static'].includes(r.lyrics)?`
@@ -422,20 +542,25 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
           ${r.reports.map(t=>'<p>'+esc(t.note)+'</p>').join('')}
           <div>${btn('single-hide_lyrics','隐藏错配歌词')}${btn('single-verify_lyrics','歌词无误')}</div>
         </div>`:''
-      dialog(rejected?'复核驳回记录':active?'编辑曲目':'核对入库资料',proof+
+      dialog(rejected?'复核驳回记录':active?'编辑曲目':'核对入库资料',(r.candidate?lyricBox:'')+proof+
         (rejected?'':'<div class="st-fields">'+editable+'</div><p class="st-hint">可填写车载、青春回忆、纯音乐等标签。修改后自动锁定该字段。更改录音身份或版本会隐藏原歌词，防止串版。</p>')+
-        lyricBox+memo,buttons)
+        (r.candidate?'':lyricBox)+memo,buttons,false,r)
       if(r.candidate){
         const preview=find('preview')
         const publish=query('[data-action="single-confirm_candidate"]')
         publish.disabled=true
         try{
           const c=await api('/api/candidate/'+id)
+          if(n!==detailSeq||released||!modal.open||r!==current)return
           if(c.id!==r.id||c.revision!==r.candidate_revision||!c.lines?.length)throw Error()
-          preview.textContent=[c.provider,c.match_note].filter(Boolean).join(' · ')+'\n\n'+c.lines.map(line=>{
+          const note=[c.provider,c.match_note].filter(Boolean).join(' · ')
+          preview.innerHTML='<small>'+esc(note)+'</small>'+c.lines.map(line=>{
             const sec=Math.floor((line.start_ms||0)/1000)
-            return (c.status==='synced'?String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0')+'   ':'')+line.text
-          }).join('\n')
+            if(!r.preview||c.status!=='synced'||!Number.isFinite(line.start_ms))return '<span>'+esc(line.text)+'</span>'
+            return '<button type="button" data-cue="'+line.start_ms+'"><time>'+clock(sec)+'</time>'+esc(line.text)+'</button>'
+          }).join('')
+          for(const event of ['wheel','touchmove'])preview.addEventListener(event,()=>{preview.manualUntil=Date.now()+4500},{passive:true})
+          renderTime()
           r.ready=true
           publish.disabled=false
         }catch{preview.textContent='候选歌词当前无法读取，请重新打开核对。'}
@@ -544,6 +669,8 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
     const b=event.target.closest('button')
     if(!b||busy)return
     const {group,action,detail,lock,suggest}=b.dataset
+    if(b.dataset.listen!==undefined)return listen(rows[b.dataset.listen])
+    if(b.dataset.cue!==undefined&&modal.open)return listen(current,Number(b.dataset.cue)/1000)
     if(b.dataset.cover!==undefined)return inspectCover(rows[b.dataset.cover])
     if(group)return load(group)
     if(detail!==undefined)return open(rows[detail].id)
@@ -563,8 +690,9 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
       case 'toggleOnline':return toggleOnline()
       case 'online':case 'covers':return load(action)
       case 'approve':case 'dismiss':return saveCover(action)
-      case 'accounts':return accounts()
-      case 'preview':return listen()
+      case 'accounts':stopPreview();return accounts()
+      case 'preview':return listen(current)
+      case 'stop-preview':return stopPreview()
       case 'numeric':return numeric()
       case 'play':modal.close();return play(current.id)
       case 'sync':refreshScan();return load(section,page)
