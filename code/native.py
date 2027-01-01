@@ -15,7 +15,7 @@ import secrets
 import time
 import unicodedata
 from bisect import bisect_right
-from artist_identity import artist_label, for_listener, simplified
+from artist_identity import artist_label, for_listener
 
 _TTL = 6*3600
 _VIDEO_PREFIX = '56696430'  # Android expects exactly 32 hexadecimal digits.
@@ -148,7 +148,7 @@ def _iter_rows(db,tab,start,count,query='',artist='',genre='',random=False,match
     if query and query!='""':
         if indexed:
             sql+=' AND (instr(t.search,?)>0 OR instr(lower(s.artist),?)>0)'
-            args.extend((_norm(query),simplified(_norm(query))))
+            args.extend((_norm(query),artist_label(_norm(query))))
         else:
             sql+=' AND instr(t.search,?)>0'
             args.append(_norm(query))
@@ -210,7 +210,7 @@ def _artists(db,query,initial,start,count,studio=False):
             sql+=' WHERE a.abbr=?'
             args=(initial,)
         sql+=' GROUP BY a.name ORDER BY a.name COLLATE NOCASE, a.name'
-    term=simplified(_norm(query)) if ranked else _norm(query)
+    term=artist_label(_norm(query)) if ranked else _norm(query)
     rows=[]
     for r in db.execute(sql,args):
         if studio and not ranked and not artist_visible(r['name']):

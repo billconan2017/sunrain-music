@@ -1,7 +1,7 @@
 """Small SQL projections keep the HTTP process independent of library size."""
 import json
 import artist_sections
-from artist_identity import artist_label,initial
+from artist_identity import for_listener,initial
 def setup(db):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS xb_song(
@@ -34,12 +34,13 @@ def write_index(db,key,tab,e):
         artist_sections.update(db,key,tab,None,())
         db.execute('delete from xb_song where id=?',(key,));return
     t=e.track
+    shown=for_listener(t) if tab in ('audio','video') else t
     db.execute("""insert into xb_song values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         on conflict(id) do update set tab=excluded.tab,title=excluded.title,artist=excluded.artist,
         album=excluded.album,year=excluded.year,duration=excluded.duration,genre=excluded.genre,
         cover=excluded.cover,lyric=excluded.lyric,role=excluded.role,work=excluded.work,
         bucket=excluded.bucket,verified=excluded.verified,search=excluded.search,doc=excluded.doc""",
-        (key,tab,t['title'],artist_label(t['artist']) if tab in ('audio','video') else t['artist'],
+        (key,tab,shown['title'],shown['artist'],
         t['album'],e.year,t['duration'],t['genre'],int(t['cover']),
         t['lyric_status'],t.get('artist_role') or '个人',t['work_id'],e.bucket,int(e.verified),e.search,
         json.dumps(t,ensure_ascii=False,separators=(',',':'))))

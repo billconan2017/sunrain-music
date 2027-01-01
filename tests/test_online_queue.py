@@ -59,6 +59,17 @@ class QueueTest(unittest.TestCase):
         self.c.execute("DELETE FROM xb_remote WHERE id='ready'")
         self.assertIsNone(self.net.next_job({'lyrics'}))
 
+    def test_cover_warning_does_not_label_lyrics_as_failed(self):
+        self.job('image','cover','retry')
+        with self.c:
+            self.c.execute("UPDATE xb_remote SET reason='MusicBrainz HTTP 503'")
+        view=online.status(self.c)
+        self.assertEqual(view['problems'],{'cover':'MusicBrainz HTTP 503'})
+        self.assertTrue(view['last_error'].startswith('封面'))
+        with self.c:
+            self.c.execute("UPDATE xb_remote SET status='applied'")
+        self.assertEqual(online.status(self.c)['last_error'],'')
+
     def test_real_limit_vs_deferred_lookup(self):
         fetch = self.net.fetch
         url = 'https://example.invalid/test'

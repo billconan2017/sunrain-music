@@ -52,8 +52,8 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
       <section class="st-scan" data-st="scan" aria-label="本地刮削进度" hidden></section>
       <section class="st-scan" data-st="network" aria-label="联网刮削进度" hidden>
         <header><strong>联网刮削</strong><span data-st="phase"></span>${btn('toggleOnline','暂停联网')}</header>
-        <div><span>已检查</span><progress data-st="progress" aria-label="联网检查进度"></progress><b data-st="checked"></b></div>
-        <footer data-st="stats"></footer><small class="st-privacy" data-st="lyricSources"></small><small class="st-privacy">按曲目信息查询歌词和封面。不发送音频、文件名、路径或账号凭据。</small><p class="st-attention" data-st="warning" hidden></p>
+        <div><span>联网任务</span><progress data-st="progress" aria-label="联网检查进度"></progress><b data-st="checked"></b></div>
+        <footer data-st="stats"></footer><small class="st-privacy" data-st="lyricSources"></small><small class="st-privacy">歌词和封面分开计数。仅查询曲目信息，不发送音频、文件名、路径或账号凭据。</small><p class="st-attention" data-st="warning" hidden></p>
       </section>
     </div>
     <div class="st-metrics" data-st="metrics"></div>
@@ -93,7 +93,7 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
     const sources=o.lyric_auto_by_source||{}
     find('lyricSources').textContent='歌词自动采用 · 网易云音乐 '+n(sources['网易云音乐']||0)+'　LRCLIB '+n(sources.LRCLIB||0)+'　待核对 '+n(o.lyric_review||0)+'　未匹配 '+n(o.lyric_missing||0)
     find('warning').hidden=!o.last_error
-    find('warning').textContent=o.last_error?'上次异常 · '+o.last_error:''
+    find('warning').textContent=o.last_error||''
     find('lyric-count').textContent=n(o.lyric_review)
     find('cover-count').textContent=n(o.cover_review)
   }
@@ -122,7 +122,7 @@ export function mount(root,{api,refresh,toast,accounts,trackId,play,pausePlaybac
         '近 10 分钟读取 '+n(win.audio_per_min)+' 首/分'+(forecast?' · '+forecast+'，不含联网查询':''):''
       box.hidden=false
       box.innerHTML='<header><strong>'+esc(s.phase)+'</strong><span>本地刮削 · 内存 '+esc(s.ram)+'% / 90%</span></header>'+
-        [['目录归类',s.classified],['标签与附件',s.done]].map(([label,num])=>'<div><span>'+label+'</span><progress max="'+Number(s.files||1)+'" value="'+Number(num||0)+'"></progress><b>'+n(num)+' / '+n(s.files)+'</b></div>').join('')+
+        [['目录归类',s.classified],['深入读取',s.done]].map(([label,num])=>'<div><span>'+label+'</span><progress max="'+Number(s.files||1)+'" value="'+Number(num||0)+'"></progress><b>'+n(num)+' / '+n(s.files)+'</b></div>').join('')+
         (pace?'<div class="st-rate">'+esc(pace)+'</div>':'')+
         '<footer>封面 '+n(s.covers)+'　同步歌词 '+n(s.synced)+'　静态歌词 '+n(s.static)+'　异常 '+n(s.errors)+'</footer>'+
         '<small class="st-privacy">深入读取会逐个打开文件，检查时长、音质、内嵌标签、封面和同名歌词。只读原件，结果存入曲库数据库。</small>'

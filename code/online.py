@@ -38,6 +38,12 @@ def check():
 def status(c):
     counts={(a,b):n for a,b,n in c.execute('SELECT status,kind,count(*) FROM xb_remote GROUP BY status,kind')}
     def count(k):return sum(n for (s,_),n in counts.items() if s==k)
+    # Report active issues by task, never show a cover outage as a lyric failure.
+    troubles={}
+    if count('retry'):
+        for kind,reason in c.execute("""SELECT kind,reason FROM xb_remote WHERE status='retry'
+                         AND reason NOT IN ('local_check','') ORDER BY ts DESC"""):
+            if kind in ('lyrics','cover'):troubles.setdefault(kind,reason)
     enabled=allowed(c)
     left=count('pending')+count('retry')
     phase='已暂停' if not enabled else '资源保护暂停' if state(c,'paused') else (
@@ -49,7 +55,9 @@ def status(c):
                                           WHERE kind='lyrics' AND status='applied' GROUP BY provider""")),
         lyric_review=c.execute('SELECT count(*) FROM studio_flags WHERE has_candidate=1').fetchone()[0],
         cover_review=c.execute('SELECT count(*) FROM xb_cover_review').fetchone()[0],
-        retry=count('retry'),skipped=count('skip'),last_error=state(c,'net_error') if count('retry') else '')
+        retry=count('retry'),skipped=count('skip'),problems=troubles,
+        last_error=' · '.join(('歌词' if kind=='lyrics' else '封面')+'重试 '+reason
+                              for kind,reason in troubles.items()))
 
 def attach(app,c):
     setup(c);cover_review.attach(app,c)

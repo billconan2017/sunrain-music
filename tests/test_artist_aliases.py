@@ -44,9 +44,9 @@ class ArtistAliasTest(unittest.TestCase):
             self.add(8,'陳奕迅','review')
             self.db.execute("INSERT INTO favorites VALUES('listener',?)",(f'{0:024x}',))
 
-    def add(self,i,name,tab='audio'):
+    def add(self,i,name,tab='audio',title='样本'):
         key=f'{i:024x}'
-        m=dict(id=key,title='样本',artist=name,album='专辑',albumArtist=name,kind=tab,
+        m=dict(id=key,title=title,artist=name,album='专辑',albumArtist=name,kind=tab,
                format='flac',review=tab=='review',form='单曲',tags=[],artist_role=reindex.artist_role(name,{}),
                locks=['artist'])
         row=dict(id=key,tab=tab,form=m['form'],meta=json.dumps(m),path='样本.flac',
@@ -100,6 +100,57 @@ class ArtistAliasTest(unittest.TestCase):
         artist_sections.migrate(self.db,pause=0)
         check()
         self.assertEqual(artist_sections.migrate(self.db,pause=0)['changed'],0)
+
+    def test_explicit_aliases_and_han_joint_credits(self):
+        self.assertEqual(artist_label('S.H.E'),'S.H.E')
+        self.assertEqual(artist_label('AC/DC'),'AC/DC')
+        self.assertEqual(artist_label('G.E.M.'),'G.E.M.')
+        self.assertEqual(artist_label('G_E_M_ 鄧紫棋'),'邓紫棋')
+        self.assertEqual(artist_label('黃明志_G.E.M.鄧紫棋'),'黄明志、邓紫棋')
+        self.assertEqual(artist_label('F.I.R.飛兒樂團'),'飞儿乐团')
+        self.assertEqual(artist_label('GEM邓紫棋-歌曲甲-'),'邓紫棋')
+        self.assertEqual(artist_label('阿依·达娜'),'阿依·达娜')
+        self.assertEqual(artist_label('范晓萱 - Live (版)'),'范晓萱 - Live (版)')
+        with self.db:
+            for n,credit in enumerate(('G.E.M. 鄧紫棋','G.E.M.邓紫棋','邓紫棋',
+                                      '陳奕迅.葉倩文','陈奕迅．叶倩文。','叶倩文.',
+                                      '王菲 & G.E.M. 邓紫棋','陈亦迅'),20):
+                self.add(n,credit)
+        for alias in ('G.E.M. 邓紫棋','G.E.M.鄧紫棋','邓紫棋'):
+            self.assertEqual(self.api('artist',name=alias)['count'],4)
+            self.assertEqual(self.api(q=alias)['artists'][0]['name'],'邓紫棋')
+            self.assertEqual(len(native._rows(self.db,'audio',0,70,artist=alias,studio=True)),4)
+        self.assertEqual(self.api('artist',name='陈奕迅')['count'],6)
+        self.assertEqual(self.api('artist',name='陈亦迅')['count'],1)
+        self.assertEqual(self.api('artist',name='葉倩文')['count'],3)
+        self.assertEqual(self.api('tracks',id=f'{23:024x}')['tracks'][0]['artist'],'陈奕迅、叶倩文')
+
+    def test_fix_already_simplified_index_and_keep_raw_fields(self):
+        wrong='周杰伦 - 一路向北 ('
+        with self.db:
+            key=self.add(30,wrong,title='头文字D电影插曲)')
+            duet=self.add(31,'陈奕迅.叶倩文')
+            self.add(32,'周杰伦')
+            self.add(33,'G.E.M.邓紫棋')
+            self.db.execute("INSERT INTO favorites VALUES('listener',?)",(key,))
+        artist_sections.migrate(self.db,simplify=False,pause=0)
+        self.assertEqual(artist_sections.migrate(self.db,pause=0)['changed'],9)
+        self.assertEqual(self.api('artist',name='周杰伦')['count'],2)
+        self.assertEqual(self.api('artist',name='叶倩文')['count'],1)
+        t=self.api('tracks',favorite='1',id=key)['tracks'][0]
+        self.assertEqual(t['artist'],'周杰伦')
+        self.assertEqual(t['title'],'一路向北 (头文字D电影插曲)')
+        row=self.db.execute('SELECT artist,title,doc FROM xb_song WHERE id=?',(key,)).fetchone()
+        self.assertEqual(tuple(row[:2]),(t['artist'],t['title']))
+        self.assertEqual(json.loads(row['doc'])['artist'],wrong)
+        m=json.loads(self.db.execute('SELECT meta FROM tracks WHERE id=?',(key,)).fetchone()[0])
+        self.assertEqual((m['artist'],m['title'],m['locks']),(wrong,'头文字D电影插曲)',['artist']))
+        written=self.db.total_changes
+        self.assertEqual(artist_sections.migrate(self.db,pause=0)['changed'],0)
+        self.assertEqual(written,self.db.total_changes)
+        artist_sections.migrate(self.db,simplify=False,pause=0)
+        self.assertEqual(tuple(self.db.execute('SELECT artist,title FROM xb_song WHERE id=?',(key,)).fetchone()),
+                         (wrong,'头文字D电影插曲)'))
 
     def test_android_studio(self):
         for query in ('陈奕迅','陳奕迅'):

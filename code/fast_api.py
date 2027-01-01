@@ -5,7 +5,7 @@ from contextlib import closing
 from aiohttp import web
 from libdb import connect
 import artist_sections,mv_sections
-from artist_identity import initial, artist_label, for_listener, simplified
+from artist_identity import initial, artist_label, for_listener
 from library_api import (Query, ID, UNKNOWN, FACETS, ROLE_LABELS, EXPLORE_AXES,
     number, facet_rows)
 
@@ -19,7 +19,7 @@ def where(q,user,resource,skip=None):
     if q.q and resource!='artists':
         # Keep original text searchable (including titles and filenames). Only
         # the display credit has a second, simplified spelling.
-        add('(instr(s.search,?)>0 OR instr(lower(s.artist),?)>0)',q.q,simplified(q.q))
+        add('(instr(s.search,?)>0 OR instr(lower(s.artist),?)>0)',q.q,artist_label(q.q))
     if q.initial and resource!='artists':add('s.id IN (SELECT id FROM xb_artist_members WHERE tab=? AND abbr=?)',q.tab,q.initial)
     if q.artist:
         name=artist_label(q.artist.strip()) if q.tab!='review' else q.artist
@@ -66,7 +66,7 @@ def groups(c,q,user,kind,artist_type='solo'):
             base=' FROM xb_artist_members a WHERE a.tab=?'
         else:
             base=' FROM xb_song s JOIN xb_artist_members a ON s.id=a.id WHERE '+wh
-        if q.q:base+=' AND instr(a.lookup,?)>0';args.append(simplified(q.q))
+        if q.q:base+=' AND instr(a.lookup,?)>0';args.append(artist_label(q.q))
         if q.initial:base+=' AND a.abbr=?';args.append(q.initial)
         counts=dict.fromkeys(artist_sections.TYPES,0)
         counts.update(c.execute('SELECT a.artist_type,count(distinct a.name)'+base+' GROUP BY a.artist_type',args))
@@ -150,7 +150,7 @@ def library(c,req,res):
 def artist(c,req):
     tab=req.query.get('tab','audio');name=req.query.get('name','').strip()
     if not name or len(name)>120 or tab not in ('audio','video'):raise web.HTTPBadRequest()
-    name=simplified(name)
+    name=artist_label(name)
     lim=number(req.query.get('limit','60'),1,100)
     base=' FROM xb_artist_members a JOIN xb_song s ON s.id=a.id WHERE a.name=? AND a.tab=?'
     args=[name,tab]

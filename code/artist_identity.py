@@ -8,6 +8,36 @@ from musictext import repair, _simp
 
 _JOINT = re.compile(r'[、;；,&＆]|(?<=[\u3400-\u9fff])[/／_+](?=[\u3400-\u9fff])|'
                     r'\s+(?:feat(?:uring)?\.?|ft\.?|×|/|x)\s+',re.I)
+_BROKEN = re.compile(r'([^()（）\r\n]{1,100}?)\s+[-－–—]\s+([^()（）\r\n]{1,150}?)\s*([(（])')
+_HAN_DUET = re.compile(r'[\u3400-\u9fff]{2,5}(?:\s*[.．]\s*[\u3400-\u9fff]{2,5})+')
+_HAN_END = re.compile(r'(?<=[\u3400-\u9fff])\s*[.．。]+$')
+_GEM = re.compile(r'g[.．_]?\s*e[.．_]?\s*m[.．_]?\s*邓紫棋',re.I)
+_FIR = re.compile(r'f[.．_]?\s*i[.．_]?\s*r[.．_]?\s*飞儿乐团',re.I)
+# A hyphenated title from the legacy soundtrack pattern. Never strip an
+# arbitrary hyphen from a credited name.
+_GEM_THEME = re.compile(r'((?:g[.．_]?\s*e[.．_]?\s*m[.．_]?\s*)?邓紫棋)-([^-\r\n]{1,64})-',re.I)
+
+
+def _broken_credit(value):
+    # One clear "artist - song (" prefix only. Do not strip ordinary titles,
+    # hyphenated bands, Edition (Live) or arbitrary parenthesized credits.
+    if not value or not value.endswith(('(','（')):
+        return None
+    match=_BROKEN.fullmatch(value)
+    if match and not re.search(r'\s+[-－–—]\s+',match[2]) and match[2].strip():
+        return match
+    return None
+
+
+def _person(value):
+    label=_HAN_END.sub('',value.strip())
+    if _FIR.fullmatch(label):
+        return '飞儿乐团'
+    if _GEM.fullmatch(label) or _GEM_THEME.fullmatch(label):
+        return '邓紫棋'
+    if _HAN_DUET.fullmatch(label):
+        return re.sub(r'\s*[.．]\s*','、',label)
+    return label
 
 
 @lru_cache(maxsize=16384)
@@ -20,13 +50,20 @@ def simplified(value):
 
 @lru_cache(maxsize=16384)
 def artist_label(value):
-    """Render a full credit without displaying a duplicate traditional spelling twice."""
-    converted=simplified(value)
-    if converted!=value and value and _JOINT.search(value):
-        names=[p.strip() for p in _JOINT.split(value)]
-        labels=list(dict.fromkeys(simplified(p) for p in names))
-        if all(names) and len(labels)<len(names):
-            return '、'.join(labels)
+    """Normalize explicit spellings only, without changing evidence in the catalog."""
+    value=(value or '').strip()
+    broken=_broken_credit(value)
+    converted=simplified(broken[1] if broken else value)
+    converted=re.sub(r'(?<=[\u3400-\u9fff])\s*_\s*(?=G[.．_]E[.．_]M|F[.．_]I[.．_]R|\s+[\u3400-\u9fff])','、',converted,flags=re.I)
+    parts=_JOINT.split(converted)
+    if len(parts)==1:
+        return '、'.join(dict.fromkeys(_person(converted).split('、')))
+    labels=[_person(p) for p in parts]
+    names=[n for label in labels for n in label.split('、')]
+    if all(names) and len(set(names))<len(names):
+        return '、'.join(dict.fromkeys(names))
+    if any(a.strip()!=b for a,b in zip(parts,labels)):
+        return '、'.join(labels)
     return converted
 
 
@@ -34,8 +71,17 @@ def for_listener(track):
     """Return simplified credits only in the outgoing document; preserve raw curator fields."""
     if not track or track.get('review'):
         return track
-    return dict(track,**{k:artist_label(track[k]) for k in ('artist','albumArtist')
-                         if isinstance(track.get(k),str)})
+    view=dict(track,**{k:artist_label(track[k]) for k in ('artist','albumArtist')
+                       if isinstance(track.get(k),str)})
+    broken=_broken_credit((track.get('artist') or '').strip())
+    suffix=track.get('title') or ''
+    if broken and re.fullmatch(r'[^()（）\r\n]{1,100}[)）]',suffix):
+        left=broken[3]
+        view['title']=broken[2].strip()+(' (' if left=='(' else '（')+suffix[:-1]+(')' if left=='(' else '）')
+    theme=_GEM_THEME.fullmatch(simplified(track.get('artist') or ''))
+    if theme and re.search(r'电影|电视剧|片尾曲|片头曲|主题曲',suffix):
+        view['title']=theme[2].strip()+' ('+suffix+')'
+    return view
 
 
 _GENERIC = re.compile(

@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 import re
 import unicodedata
 
-from artist_identity import credits, initial, artist_label, simplified
+from artist_identity import credits, initial, artist_label, simplified, for_listener
 from library_api import artist_visible
 
 
@@ -100,6 +100,11 @@ def _rows(db,key,tab,artist,role,cover,people, *, simplify=True):
     if tab not in ('audio','video'):
         return
     names = set(name for name in people if name)
+    if simplify:
+        label=artist_label(artist)
+        if label!=artist:
+            names.clear()  # Split the cleaned credit, never a fragment of a leaked title.
+        artist=label
     if not names:
         label = _compilation_label(db,key,artist)
         if label:
@@ -107,8 +112,7 @@ def _rows(db,key,tab,artist,role,cover,people, *, simplify=True):
         elif artist:
             names.update(name for _,name in credits(artist))
     if simplify:
-        names={simplified(name) for name in names}
-        artist=artist_label(artist)
+        names={part for name in names for part in artist_label(name).split('、') if part}
     for name in names:
         own_role = role if normal(artist)==normal(name) else ''
         section = classify(name,own_role,simplify=simplify)
@@ -166,23 +170,26 @@ def setup(db):
 def _refresh_credit(db, key, simplify):
     # Always re-read the current row inside the short write transaction. The
     # scanner or a curator may have changed it since the preliminary SELECT.
-    row=db.execute("""SELECT tab,artist,json_extract(doc,'$.artist'),role,cover
+    row=db.execute("""SELECT tab,artist,json_extract(doc,'$.artist'),role,cover,
+                             title,json_extract(doc,'$.title')
                       FROM xb_song WHERE id=? AND tab IN ('audio','video')""",(key,)).fetchone()
     if not row:
         return False
-    tab,shown,raw,role,cover=row
+    tab,shown,raw,role,cover,title,raw_title=row
     if not isinstance(raw,str):
         raise ValueError('Artist projection has no recoverable original credit')
-    label=artist_label(raw) if simplify else raw
+    original=dict(artist=raw,title=raw_title)
+    display=for_listener(original) if simplify else original
+    modified=(display['artist'],display['title'])!=(shown,title)
     people=[r[0] for r in db.execute('SELECT name FROM xb_credits WHERE id=?',(key,))]
     before={tuple(r) for r in db.execute("SELECT * FROM xb_artist_members WHERE id=?",(key,))}
     after=set(_rows(db,key,tab,raw,role,cover,people,simplify=simplify))
-    if label!=shown:
-        db.execute('UPDATE xb_song SET artist=? WHERE id=?',(label,key))
+    if modified:
+        db.execute('UPDATE xb_song SET artist=?,title=? WHERE id=?',(display['artist'],display['title'],key))
     if before!=after:
         db.execute('DELETE FROM xb_artist_members WHERE id=?',(key,))
         db.executemany(_INSERT,after)
-    return label!=shown or before!=after
+    return modified or before!=after
 
 
 def migrate(db, *, simplify=True, batch=256, pause=.025):
@@ -214,7 +221,7 @@ def migrate(db, *, simplify=True, batch=256, pause=.025):
             candidates.update(k for k,name,section in db.execute("""SELECT s.id,a.name,a.artist_type
                 FROM xb_song s CROSS JOIN xb_artist_members a ON a.id=s.id
                 WHERE s.rowid>? AND s.rowid<=?""",(cursor,end))
-                if simplified(name)!=name or (section=='solo' and name.endswith(('团','组'))))
+                if artist_label(name)!=name or (section=='solo' and name.endswith(('团','组'))))
         else:
             candidates.update(k for k, in db.execute("""SELECT id FROM xb_song
                 WHERE rowid>? AND rowid<=? AND tab IN ('audio','video')
@@ -222,7 +229,7 @@ def migrate(db, *, simplify=True, batch=256, pause=.025):
             candidates.update(k for k,name in db.execute("""SELECT s.id,a.name
                 FROM xb_song s CROSS JOIN xb_credits a ON a.id=s.id
                 WHERE s.rowid>? AND s.rowid<=?""",(cursor,end))
-                if simplified(name)!=name or name.endswith(('团','组')))
+                if artist_label(name)!=name or name.endswith(('团','组')))
         pending=sorted(candidates)
         for offset in range(0,len(pending),32):
             with db:
