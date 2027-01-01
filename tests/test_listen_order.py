@@ -69,6 +69,37 @@ class ListenerOrderTests(unittest.TestCase):
         for track in (dict(kind='video',title='01.测试'),dict(kind='audio',title='01.测试',review=True)):
             self.assertIs(track,listen_order.display(track))
 
+    def test_real_symbols_and_edition_text(self):
+        for title in ('#SELFIE',"'S Wonderful","(don't) Leave me alone",
+                      '...Ready For It?', '(Bonus Track) Voice Mail (Korean Ver.)',
+                      '1,2 Step','A(B)C','7년간의 사랑 (Live)'):
+            self.assertEqual(listen_order.display_title(title),title)
+        for raw,clean in [('#SELFIE(Caked Up Remix)','#SELFIE (Caked Up Remix)'),
+                          ('01.夜空 (Live)','夜空 (Live)'),('歌名（混音版）','歌名 （混音版）'),
+                          ('Mix  Me(Album Version)','Mix Me (Album Version)')]:
+            self.assertEqual(listen_order.display_title(raw),clean)
+            self.assertEqual(listen_order.display_title(clean),clean)
+        self.assertEqual(listen_order.sort_title('#SELFIE'),'selfie')
+        self.assertEqual(listen_order.sort_title('(Bonus Track) Song'),'song')
+        locked=dict(kind='audio',title='Track 10.夜空',locks=['title'])
+        self.assertIs(listen_order.display(locked),locked)
+
+    def test_clipped_album_tag_has_to_match_the_filename(self):
+        artist='Sample Artist'
+        raw='Example Title - Sample Artist'
+        album='Demo Disc'
+        filename=f'{artist} - {raw} - {album}.mp3'
+        self.assertEqual(listen_order.recover_title(raw,artist,album,filename),'Example Title')
+        self.assertIsNone(listen_order.recover_title(raw,artist,'Other',filename))
+        self.assertIsNone(listen_order.recover_title(raw,artist,album,'Unrelated.mp3'))
+
+    def test_web_search_for_formatted_label(self):
+        self.case.add(75,'Example',title='#Title(Cool Remix)')
+        req=samples.Request(user='listener',admin=False)
+        req.query=MultiDict({'tab':'audio','q':'#Title (Cool Remix)','sort':'title'})
+        rows=samples.fast_api.library(self.db,req,'queue')['tracks']
+        self.assertEqual([r['title'] for r in rows],['#Title (Cool Remix)'])
+
     def test_old_schema_without_pair_index(self):
         self.db.execute('DROP INDEX xb_av_identity')
         ids=listen_order.home_positions(self.db,0,1000)

@@ -71,7 +71,7 @@ dialog.sr-users{
 `
 
 const labels = {add:'新建账号', approve:'通过申请', reject:'驳回申请',
-  reset:'重设密码', disable:'停用账号', enable:'恢复账号'}
+  change:'修改密码', reset:'重设密码', disable:'停用账号', enable:'恢复账号'}
 const success = {add:'已创建听众账号', approve:'已通过申请并创建账号', reject:'已驳回申请',
   reset:'已重设密码', disable:'已停用账号', enable:'已恢复账号'}
 const help = {
@@ -79,6 +79,7 @@ const help = {
   approve:'请先核实申请人身份，再设置初始密码并私下告知本人。',
   reject:'驳回后这条申请会从列表移除。申请人可以重新提交。',
   reset:'保存后旧密码立即失效，使用该账号的设备需要重新登录。',
+  change:'保存后所有设备将退出此账号，请用新密码重新登录。收藏、歌单和播放记录会保留。',
   disable:'该账号将无法继续使用。已保存的收藏、歌单和播放历史会保留。',
   enable:'恢复后可使用原密码登录，收藏、歌单和播放历史不变。'
 }
@@ -105,12 +106,12 @@ function identity(name, hint, disabled=false){
 function message(error){
   const status=error?.status || error?.code
   return ({400:'请检查用户名和密码格式。',401:'会话已失效，请重新登录。',
-    403:'需要管理员权限，预设账号不可更改。',404:'申请已处理，请返回刷新。',
+    403:'当前账号没有此操作权限。',404:'申请已处理，请返回刷新。',
     409:'用户名已被使用或申请已变化，请刷新列表。',429:'请求过于频繁，请稍候再试。'})[status]
     || '暂时无法完成操作，请检查连接，刷新后再试。'
 }
 
-export function accounts({api,toast}){
+export function accounts({api,toast,user,direct=false,onPasswordChanged}){
   if(document.querySelector('dialog.sr-users[open]')) return
   const modal=el('dialog','sr-users')
   modal.setAttribute('aria-labelledby','sr-users-heading')
@@ -126,6 +127,7 @@ export function accounts({api,toast}){
   document.body.append(modal)
   let state,tab='users',busy=false,editing=false
   const leave=()=>modal.close()
+  const cancelEdit=()=>{if(direct) leave();else{list();close.focus()}}
   window.addEventListener('hashchange',leave)
   modal.onclose=()=>{
     window.removeEventListener('hashchange',leave)
@@ -135,7 +137,7 @@ export function accounts({api,toast}){
   modal.oncancel=event=>{
     if(busy || editing){
       event.preventDefault()
-      if(!busy) list()
+      if(!busy) cancelEdit()
     }
   }
   modal.showModal()
@@ -172,16 +174,18 @@ export function accounts({api,toast}){
         actions.append(button('驳回','u-danger',()=>edit('reject',name,record.id)),
           button('通过申请','u-outline',()=>edit('approve',name,record.id)))
       }else{
+        const self=record.admin && name===user
         const fixed=record.admin || name==='lab'
         const role=record.admin?'管理员':'听众'
-        row.append(...identity(name,[role,record.enabled?'已启用':'已停用',fixed?'预设账号':''].filter(Boolean).join(' · '),!record.enabled))
+        row.append(...identity(name,[role,record.enabled?'已启用':'已停用',self?'当前账号':fixed?'受保护':''].filter(Boolean).join(' · '),!record.enabled))
+        if(self) actions.append(button('修改密码','u-outline',()=>edit('change',name)))
         if(!fixed) actions.append(button('重设密码','u-outline',()=>edit('reset',name)),
           record.enabled?button('停用','u-danger',()=>edit('disable',name)):button('恢复','u-main',()=>edit('enable',name)))
       }
       if(actions.childElementCount) row.append(actions)
       pane.append(row)
     }
-    pane.append(el('p','u-note','账号仅在曦宝 Music 生效。预设账号受到保护，不能在此修改。'))
+    pane.append(el('p','u-note','管理员只能修改自己的密码。听众账号可单独重设密码或停用。'))
   }
 
   async function load(note=''){
@@ -201,6 +205,7 @@ export function accounts({api,toast}){
   function edit(mode,name='',request){
     editing=true
     reset(labels[mode])
+    const change=mode==='change'
     const form=el('form')
     const warning=el('p','u-feedback')
     warning.setAttribute('role','alert')
@@ -219,21 +224,33 @@ export function accounts({api,toast}){
     }
     if(name){
       const summary=el('div','u-summary')
-      summary.append(...identity(name,request?'注册申请':'听众账号'))
+      summary.append(...identity(name,change?'管理员 · 当前账号':request?'注册申请':'听众账号'))
       form.append(summary)
     }
     const username=name?null:field('用户名','3 至 32 位汉字、字母或数字')
-    const needsPassword=['add','approve','reset'].includes(mode)
-    const password=needsPassword?field(mode==='reset'?'新密码':'初始密码','请设置 12 至 128 位独立密码',true):null
-    const repeat=needsPassword?field('确认密码','再次输入密码',true):null
+    if(change){
+      const login=el('input')
+      login.type='hidden'
+      login.autocomplete='username'
+      login.value=name
+      form.append(login)
+    }
+    const current=change?field('当前密码','输入当前密码',true):null
+    if(current){
+      current.autocomplete='current-password'
+      current.maxLength=160
+    }
+    const needsPassword=change || ['add','approve','reset'].includes(mode)
+    const password=needsPassword?field(change || mode==='reset'?'新密码':'初始密码','请设置 12 至 128 位独立密码',true):null
+    const repeat=needsPassword?field(change?'确认新密码':'确认密码','再次输入密码',true):null
     const actions=el('div','u-buttons')
     const submit=el('button', ['reject','disable'].includes(mode)?'u-danger u-outline':'u-main',labels[mode])
     submit.type='submit'
-    const cancel=button('取消','u-outline',()=>{list();close.focus()})
+    const cancel=button('取消','u-outline',cancelEdit)
     actions.append(cancel,submit)
     form.append(el('p','u-hint',help[mode]),warning,actions)
     pane.append(form)
-    ;(username || password || cancel).focus()
+    ;(current || username || password || cancel).focus()
 
     function invalid(text,input){
       warning.textContent=text
@@ -246,26 +263,38 @@ export function accounts({api,toast}){
       const user=name || username.value.trim()
       if(!/^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff_.-]{2,31}$/.test(user))
         return invalid('用户名需要 3 至 32 位。首位外可以使用下划线、点或短横线。',username)
-      if(password && (Array.from(password.value).length<12 || password.value!==password.value.trim()))
-        return invalid('请设置 12 至 128 位密码，首尾不留空格。',password)
+      if(password && (Array.from(password.value).length<12 || password.value!==password.value.trim() ||
+          /[\p{C}\p{Z}]/u.test(password.value.replaceAll(' ',''))))
+        return invalid('密码须为 12 至 128 个可打印字符，首尾不留空格。',password)
+      if(change && current.value===password.value) return invalid('新密码不能与当前密码相同。',password)
       if(password && password.value!==repeat.value) return invalid('两次输入的密码不一致。',repeat)
-      const data={action:mode==='approve'?'add':mode,username:user}
+      const data=change?{current_password:current.value,new_password:password.value}
+        :{action:mode==='approve'?'add':mode,username:user}
       if(request!==undefined) data.request=request
-      if(password) data.password=password.value
+      if(password && !change) data.password=password.value
       const controls=[close,...form.elements]
       for(const c of controls) c.disabled=true
       warning.hidden=true
       busy=true
       try{
-        await api('/api/users',data)
+        if(change) await api('/api/password',data)
+        else await api('/api/users',data)
       }catch(error){
-        invalid(message(error))
+        invalid(change && error.status===400?error.message:message(error))
         return
       }finally{
         delete data.password
+        delete data.current_password
+        delete data.new_password
+        if(current) current.value=''
         if(password) password.value=repeat.value=''
         busy=false
         for(const c of controls) c.disabled=false
+      }
+      if(change){
+        leave()
+        onPasswordChanged()
+        return
       }
       if(!modal.open) return
       toast?.(success[mode])
@@ -274,5 +303,6 @@ export function accounts({api,toast}){
       if(modal.open) close.focus()
     }
   }
-  load()
+  if(direct) edit('change',user)
+  else load()
 }

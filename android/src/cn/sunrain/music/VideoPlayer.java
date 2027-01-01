@@ -16,7 +16,6 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
     private final Library.Item item;
     private final Executor worker;
     private final Handler main=new Handler(Looper.getMainLooper());
-    private final ParkingGuard guard=new ParkingGuard();
     private final AudioManager audio;
     private final AudioAttributes attrs=new AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build();
@@ -128,7 +127,6 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
     }
     private void toggle() {
         if (closed || !prepared || player==null) return;
-        if (!guard.permitted()) { fail(R.string.video_restricted); return; }
         try {
             if (player.isPlaying()) player.pause();
             else player.start();
@@ -139,7 +137,6 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
     private final Runnable poll=new Runnable() {
         @Override public void run() {
             if (closed) return;
-            if (!guard.permitted()) { fail(R.string.video_restricted); return; }
             if (!api.nativeAccess()) { fail(R.string.expired); return; }
             try { if (prepared && !dragging) progress.setProgress(player.getCurrentPosition()); }
             catch (IllegalStateException error) { fail(R.string.video_error); return; }
@@ -149,10 +146,6 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
     private final Runnable timeout=() -> fail(R.string.video_error);
     @Override public void surfaceCreated(SurfaceHolder holder) {
         if (closed || player!=null) return;
-        if (!guard.allow(getContext(),() -> main.post(() -> fail(R.string.video_restricted)))) {
-            fail(R.string.video_restricted);
-            return;
-        }
         if (audio.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             fail(R.string.focus_loss);
             return;
@@ -210,7 +203,6 @@ final class VideoPlayer extends Dialog implements SurfaceHolder.Callback {
         if (closed) return;
         closed=true;
         main.removeCallbacksAndMessages(null);
-        guard.close();
         audio.abandonAudioFocusRequest(focus);
         if (source!=null) source.close();
         if (player!=null) {

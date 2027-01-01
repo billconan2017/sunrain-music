@@ -49,7 +49,12 @@ def where(q,user,resource,skip=None):
     if q.q and resource!='artists':
         # Keep original text searchable (including titles and filenames). Only
         # the display credit has a second, simplified spelling.
-        add('(instr(s.search,?)>0 OR instr(lower(s.artist),?)>0)',q.q,artist_label(q.q))
+        alias=listen_order.search_alias(q.q) if q.tab=='audio' else q.q
+        if alias!=q.q:
+            add('(instr(s.search,?)>0 OR instr(lower(s.artist),?)>0 OR instr(lower(s.title),?)>0)',
+                q.q,artist_label(q.q),alias)
+        else:
+            add('(instr(s.search,?)>0 OR instr(lower(s.artist),?)>0)',q.q,artist_label(q.q))
     if q.initial and resource!='artists':add('s.id IN (SELECT id FROM xb_artist_members WHERE tab=? AND abbr=?)',q.tab,q.initial)
     if q.artist:
         name=artist_label(q.artist.strip()) if q.tab!='review' else q.artist
@@ -186,6 +191,13 @@ def library(c,req,res):
     else:raise web.HTTPBadRequest()
     if q.sort=='default' and q.tab=='video':
         order='mv_sort(s.id),s.artist COLLATE NOCASE,s.rowid'
+    if q.tab=='audio' and q.sort=='title':
+        c.create_function('xb_title_sort',1,listen_order.sort_title,deterministic=True)
+        order='xb_title_sort(s.title) '+('desc' if q.order=='desc' else 'asc')+',s.rowid'
+    elif (q.tab=='audio' and q.sort=='default' and q.filters.get('source')
+          and not (q.q or q.album or q.artist or q.filters.get('scene'))):
+        # A directory's ingest order often starts with a run of track numbers.
+        order='s.id '+('desc' if q.order=='desc' else 'asc')
     total=val(c,'SELECT count(*)'+sql,args)
     if ids is not None:
         by_id={r['id']:r for r in c.execute('SELECT s.*'+sql,args)}
@@ -283,6 +295,7 @@ def shared_summary_key(res,params):
 def attach(app,db,guard=None):
     artist_sections.setup(db)
     db.execute('CREATE INDEX IF NOT EXISTS xb_av_identity ON xb_song(tab,title,artist)')
+    listen_order.load_corrections(db)
     sem=asyncio.Semaphore(3)
     pages=browse_cache.Pages()
     def read(req,res):

@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Prioritize existing local extraction jobs without opening the media files."""
+"""Prioritize existing asset jobs without opening the media files."""
 import json
+import sqlite3
+from contextlib import closing
 
 from aiohttp import web
 
+import listen_order
 from artist_identity import for_listener
 from library_api import DISPLAY, ID
 
@@ -13,6 +16,35 @@ PUBLIC_FIELDS = frozenset(DISPLAY).union({
     'genre_unverified', 'cover', 'lyric_status', 'instrumental', 'source',
     'metadata_source',
 })
+
+
+def boost_played(key: str) -> int:
+    """Best effort from a playback thread. Never create jobs or reschedule retries."""
+    if not isinstance(key, str) or not ID.fullmatch(key):
+        return 0
+    from libdb import DB
+
+    pending = """id=:key AND kind IN ('cover','lyrics')
+                 AND status='pending' AND priority<100"""
+    params = {'key': key}
+    try:
+        # Keep the shared writer off this thread. A busy or offline queue must
+        # never delay playback. Avoid taking a write lock on ordinary replays.
+        uri = DB.resolve().as_uri() + '?mode=rw'
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.05, isolation_level=None)) as db:
+            if not db.execute(f'SELECT 1 FROM xb_remote WHERE {pending} LIMIT 1', params).fetchone():
+                return 0
+            return db.execute(f"""
+                UPDATE xb_remote SET priority=100 WHERE {pending}
+                  AND EXISTS (SELECT 1 FROM xb_song s WHERE s.id=:key AND s.tab='audio'
+                              AND json_extract(s.doc,'$.id')=s.id
+                              AND json_extract(s.doc,'$.kind')='audio'
+                              AND json_type(s.doc,'$.review')='false')
+                  AND NOT EXISTS (SELECT 1 FROM xb_todo WHERE id=:key)
+                  AND NOT EXISTS (SELECT 1 FROM xb_failed WHERE id=:key)
+            """, params).rowcount
+    except (sqlite3.Error, OSError):
+        return 0
 
 
 def attach_actions(app, writer):
@@ -60,7 +92,7 @@ def attach_actions(app, writer):
         if priority is None and failure is None and writer.execute("SELECT 1 FROM sqlite_master WHERE name='xb_remote'").fetchone():
             if writer.execute("SELECT 1 FROM xb_remote WHERE id=? AND status='pending' AND priority<100",(key,)).fetchone():
                 with writer:writer.execute("UPDATE xb_remote SET priority=100 WHERE id=? AND status='pending'",(key,))
-        public = for_listener({k: v for k, v in track.items() if k in PUBLIC_FIELDS})
+        public = listen_order.display(for_listener({k: v for k, v in track.items() if k in PUBLIC_FIELDS}))
         public.update(favorite=bool(favorite), version_count=max(1, versions),
                       versions_verified=bool(verified))
         return web.json_response(dict(ready=priority is None and failure is None,

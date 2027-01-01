@@ -1,11 +1,15 @@
-# 曦宝 Music Android 0.6.3
+# 曦宝 Music Android 0.6.4
 
-包名 `cn.sunrain.music`，内部版本号 13，支持 Android 8.0 及以上手机、电视盒子和能安装普通 APK 的安卓车机。应用使用原生 Java 界面。日出声波图标位于 `res/drawable/logo.xml`，配色、登录页插画和缺省封面位于 `src/cn/sunrain/music/Skin.java`。
+包名 `cn.sunrain.music`，内部版本号 14，支持 Android 8.0 及以上手机、电视盒子和能安装普通 APK 的安卓车机。应用使用原生 Java 界面。日出声波图标位于 `res/drawable/logo.xml`，配色、登录页插画和缺省封面位于 `src/cn/sunrain/music/Skin.java`。
+
+## 0.6.4 MV 点播
+
+- 在 MV 列表点选视频即可播放。从歌曲匹配到唯一 MV 时直接播放，匹配到多个时先选择版本。应用不再另行弹出停车确认。
+- 视频播放会暂停当前音乐。界面暂停、切回音乐或失去音频焦点时关闭视频。后台返回的播放请求失效，重新进入应用后需再次点播。
 
 ## 0.6.3 MV 封面
 
-- MV 列表通过现有的图片缓存和加载队列显示视频封面。客户端只接受与当前视频 ID 相符的封面标识。旧版服务端没有返回封面或标识不匹配时，继续显示占位图。
-- 测试时请同时检查有图和缺图的视频、快速翻页、切换筛选条件，以及升级前的服务器是否仍可播放。审核中的视频不能通过公开曲库接口取图。
+- 服务器提供封面时在列表按需加载。旧服务器或暂无图片的视频沿用占位图。
 
 ## 0.6.2 电视遥控循环
 
@@ -78,7 +82,7 @@ The app starts in Simplified Chinese. Choose **English** on the sign-in screen o
 - 能安装普通 APK 的安卓车机可直接安装同一版本，大屏或宽横屏时左边保留封面和曲目信息，右边显示歌词或播放队列。系统报告车机模式时默认不自动展示歌词。底部播放按钮和进度条保持可用。请在停车时进行登录和设置。
 - Android Auto 投屏需在手机端登录，进入右上角更多菜单，勾选「允许 Android Auto 浏览曲库」，确认后重新连接。该开关默认关闭，再次点击或退出登录即可撤销。只有勾选「保持登录」时，应用进程重启后才能自动恢复账号。
 - 车载浏览服务仅接受与系统安装的 Google Play 服务签名匹配的 Android Auto 客户端。歌曲、收藏和随机列表分别提供前 60 首。原生授权有效时也提供前 60 名歌手及各自前 60 首歌。传给车载端的是临时选曲标识和曲名、艺人等显示信息，服务地址、登录凭据和音频链接保留在手机。
-- Android Auto 仅提供音频。手机与直接安装 APK 的车机每次播放视频前均要求确认已安全停车或不在车内。Android Automotive OS 还会检查并监听[系统驾驶分心限制](https://developer.android.com/reference/android/car/drivingstate/CarUxRestrictionsManager)。系统要求限制界面、服务不可用或读不到状态时禁播。普通安卓设备及非 Automotive 后装车机无法读取车辆挡位，依靠使用者确认。请勿在行车时观看视频。
+- Android Auto 仅提供音频。Android Automotive OS 管理各显示屏的界面使用限制，应用未声明可在驾驶中使用。系统暂停界面时应用立即关闭视频。普通安卓设备及部分后装车机可能没有系统行车限制。驾驶员请仅在安全停车后观看视频。
 - 已加入车载媒体服务和声明，实际发现还受手机系统、安装来源、车辆和 Android Auto 版本影响。尚未通过实车或车载模拟器验收。可参考 [Android 官方车载测试说明](https://developer.android.com/training/cars/testing)。
 
 ## 登录与隐私
@@ -103,8 +107,8 @@ The app starts in Simplified Chinese. Choose **English** on the sign-in screen o
 
 | 文件 | 用途 |
 | --- | --- |
-| `build/Xibao-Music-0.6.3.apk` | 公开版，未内置服务器地址 |
-| `build/Xibao-Music-0.6.3-local.apk` | 自用版，内置编译时指定的地址，请勿公开 |
+| `build/Xibao-Music-0.6.4.apk` | 公开版，未内置服务器地址 |
+| `build/Xibao-Music-0.6.4-local.apk` | 自用版，内置编译时指定的地址，请勿公开 |
 
 签名目录中包含密码文件与私钥，应安全备份并限制访问。源码归档时排除整个 `build/` 目录，其中可能含有自用版地址、中间代码和历史 APK。发布前核对包名、签名和 SHA-256。
 

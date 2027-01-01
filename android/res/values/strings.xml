@@ -131,9 +131,6 @@
     <string name="match_video">查看这首歌的 MV</string>
     <string name="video_title">音乐视频</string>
     <string name="video_error">MV 播放失败，请检查网络和设备支持的视频格式。</string>
-    <string name="video_restricted">车机未解除视频限制，请停车后再试。</string>
-    <string name="park_prompt">行车时请勿观看视频。请确认已安全停车或当前不在车内。播放 MV 将暂停音乐，离开应用将关闭视频。</string>
-    <string name="park_ok">已停车或不在车内</string>
     <string name="cache_title">播放缓存</string>
     <string name="cache_audio">歌曲缓存</string>
     <string name="cache_video">MV 缓存</string>

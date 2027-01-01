@@ -101,6 +101,18 @@ public final class LibraryTest {
         payload="{\"subsonic-response\":{\"status\":\"ok\","+data+"}}";
     }
     private static void mediaTests(Library api,Library.Item audio) throws Exception {
+        VideoSession session=new VideoSession();
+        check(session.request()==0 && !session.current(0));
+        session.resume();
+        int matching=session.request();
+        check(session.current(matching));
+        int selected=session.request();
+        check(session.current(selected) && !session.current(matching));
+        session.pause();
+        check(!session.current(selected) && session.request()==0);
+        session.resume();
+        check(!session.current(selected) && !session.current(0));
+        check(session.current(session.request()));
         payload="{\"artists\":[{\"id\":\"a &b\",\"name\":\"甲\",\"count\":12,\"coverArt\":\"mf-123\",\"initial\":\"J\"}]}";
         Library.Item artist=api.browse(ARTISTS,"甲 &",60,"","","#").get(0);
         check(artist.kind==ARTISTS && artist.songs==12 && artist.title.equals("甲") && artist.art.equals("mf-123"));

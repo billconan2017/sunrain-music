@@ -79,8 +79,8 @@ public final class MainActivity extends Activity {
     private TextView initialButton;
     private TextView artistChip;
     private VideoPlayer video;
-    private Dialog parking,authorization;
-    private int videoTicket;
+    private Dialog authorization;
+    private final VideoSession videoSession=new VideoSession();
     private TextView genreButton,earlier,later,offsetButton;
     private boolean splitPlayer;
     private ImageView smallArt;
@@ -219,15 +219,19 @@ public final class MainActivity extends Activity {
         playback.cancel();
         resumeTicket++;
         resuming=false;
-        videoTicket++;
+        videoSession.pause();
         ui.removeCallbacks(typeAhead);
         if (queueSheet!=null) queueSheet.dismiss();
         if (video!=null) video.dismiss();
         if (music!=null && music.current!=null) music.end();
     }
+    @Override public void onResume() {
+        super.onResume();
+        videoSession.resume();
+    }
     @Override public void onPause() {
-        videoTicket++;
-        if (parking!=null) parking.dismiss();
+        // Parked activity: close even when still visible underneath a system restriction.
+        videoSession.pause();
         if (video!=null) video.dismiss();
         super.onPause();
     }
@@ -698,46 +702,52 @@ public final class MainActivity extends Activity {
     private void matchVideo(Item song) {
         Library server=api;
         if (server==null || music==null || music.current!=song) return;
-        if (!server.nativeAccess()) { renew(() -> matchVideo(song)); return; }
-        int ticket=++videoTicket;
+        int ticket=videoSession.request();
+        if (ticket==0) return;
+        Runnable retry=() -> {
+            if (videoSession.current(ticket) && api==server && opened && server.nativeAccess()) matchVideo(song);
+        };
+        if (!server.nativeAccess()) { renew(retry); return; }
         toast(s(R.string.loading));
         requests.execute(() -> {
             try {
                 List<Item> found=server.videosFor(song);
                 post(() -> {
-                    if (!active || api!=server || ticket!=videoTicket || music==null || music.current!=song || !opened) return;
+                    if (!active || api!=server || !videoSession.current(ticket) || music==null || music.current!=song || !opened) return;
                     if (found.isEmpty()) { toast(s(R.string.no_video)); return; }
-                    if (found.size()==1) { confirmVideo(found.get(0)); return; }
+                    if (found.size()==1) { playVideo(found.get(0)); return; }
                     String[] names=new String[found.size()];
                     for (int n=0;n<names.length;n++) names[n]=found.get(n).title+"   ·   "+found.get(n).artist;
                     new AlertDialog.Builder(this).setTitle(s(R.string.video_title)).setItems(names,
-                            (d,n) -> { if (api==server && ticket==videoTicket) confirmVideo(found.get(n)); })
+                            (d,n) -> {
+                                if (api==server && videoSession.current(ticket) && music!=null && music.current==song && opened)
+                                    playVideo(found.get(n));
+                            })
                             .setNegativeButton(s(R.string.cancel),null).show();
                 });
             } catch(Exception error) {
                 post(() -> {
-                    if (api!=server || ticket!=videoTicket || !active) return;
-                    if (!server.nativeAccess()) renew(() -> matchVideo(song)); else toast(problem(error));
+                    if (api!=server || !videoSession.current(ticket) || !active) return;
+                    if (!server.nativeAccess()) renew(retry); else toast(problem(error));
                 });
             }
         });
     }
-    private void confirmVideo(Item clip) {
+    private void playVideo(Item clip) {
         Library server=api;
-        if (server==null || !active || video!=null || parking!=null) return;
-        if (!server.nativeAccess()) { renew(() -> confirmVideo(clip)); return; }
-        int ticket=++videoTicket;
-        parking=new AlertDialog.Builder(this).setTitle(clip.title).setMessage(s(R.string.park_prompt))
-                .setNegativeButton(s(R.string.cancel),null)
-                .setPositiveButton(s(R.string.park_ok),(d,n) -> {
-                    if (!active || ticket!=videoTicket || api!=server || music==null || !server.nativeAccess()) return;
-                    music.pause();
-                    video=new VideoPlayer(this,server,clip,requests);
-                    video.setOnDismissListener(ignored -> { video=null; if (api==server) updateGenre(); });
-                    video.show();
-                }).create();
-        parking.setOnDismissListener(d -> parking=null);
-        parking.show();
+        if (server==null || !active || music==null || video!=null || clip.kind!=Section.VIDEOS) return;
+        int ticket=videoSession.request();
+        if (ticket==0) return;
+        if (!server.nativeAccess()) {
+            renew(() -> {
+                if (videoSession.current(ticket) && api==server && server.nativeAccess()) playVideo(clip);
+            });
+            return;
+        }
+        music.pause();
+        video=new VideoPlayer(this,server,clip,requests);
+        video.setOnDismissListener(ignored -> { video=null; if (api==server) updateGenre(); });
+        video.show();
     }
     private void carAccess() {
         if (CarBrowserService.enabled(this)) {
@@ -1418,7 +1428,7 @@ public final class MainActivity extends Activity {
             select(Section.TRACKS,"");
             return;
         }
-        if (item.kind==Section.VIDEOS) { confirmVideo(item); return; }
+        if (item.kind==Section.VIDEOS) { playVideo(item); return; }
         if (item==music.current) {
             if (!music.requested()) music.toggle();
         } else {

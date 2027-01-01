@@ -3,7 +3,7 @@ import {icon as I} from './icons.js'
 import {sceneArt} from './scenes.js?v=113'
 import {createDeck} from './deck.js?v=115'
 import {mount} from './studio.js?v=117'
-import {accounts} from './accounts-ui.js?v=117'
+import {accounts} from './accounts-ui.js?v=118'
 
 const $=s=>document.querySelector(s), all=s=>[...document.querySelectorAll(s)]
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -436,12 +436,28 @@ function popup(html,handler,size=''){
   if(target)Promise.resolve(handler(a,target)).catch(err=>toast(err.message))
  }
 }
-function openAccounts(){sheet.close();accounts({api,toast})}
+function signedOut(message=''){
+ history.replaceState({},'','#songs')
+ bus?.postMessage('logout')
+ reset(message)
+}
+function openAccounts(direct=false){
+ if(!account?.admin)return
+ sheet.close()
+ const user=account.user
+ accounts({api,toast,user,direct,onPasswordChanged(){
+  signedOut('密码已修改，请使用新密码重新登录。')
+  $('#username').value=user
+  $('#password').focus()
+ }})
+}
 $('#userBtn').onclick=()=>popup(`<h2>${escape(account.user)}</h2><p>${account.admin?'管理员':'听众'}</p>
- ${account.admin?'<button class="choice" data-act="manage">'+I('UserRoundCog')+'账号管理</button>':''}
+ ${account.admin?`<button class="choice" data-act="manage">${I('UserRoundCog')}账号管理</button>
+ <button class="choice" data-act="password">${I('LockKeyhole')}修改密码</button>`:''}
  <button class="choice" data-act="exit">${I('LogOut')}退出登录</button>`,async a=>{
  if(a==='manage')openAccounts()
- if(a==='exit'){await api('/api/logout',{});history.replaceState({},'','#songs');bus?.postMessage('logout');reset()}
+ if(a==='password')openAccounts(true)
+ if(a==='exit'){await api('/api/logout',{});signedOut()}
 })
 function listAdd(t){
  const entries=t?mine.lists.map(l=>`<button class="choice" data-act="${l.id}">${I('ListMusic')}${escape(l.name)} ${l.ids.includes(t.id)?' ✓':''}</button>`).join(''):''

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Private library identities and personal collections, isolated from the Navidrome account DB."""
 import asyncio
+from collections import deque
 import hashlib
 import hmac
 import json
@@ -29,6 +30,7 @@ class ListenerStore:
         self.db = db
         self.registrations = Registrations(store)
         self.roles = {}
+        self.password_attempts = {}
         db.executescript("""
           CREATE TABLE IF NOT EXISTS listeners(
             user TEXT PRIMARY KEY COLLATE NOCASE, salt TEXT NOT NULL, digest TEXT NOT NULL,
@@ -66,6 +68,54 @@ class ListenerStore:
         if not (row and hmac.compare_digest(digest, row['digest']) and row['enabled']
                 and self.roles.get(username) == (bool(row['admin']),row['revision'])):
             raise web.HTTPUnauthorized()
+
+    async def change_password(self, req):
+        """Re-authenticate the current administrator. Never accept a target account."""
+        require_admin(req)
+        user, body = req['user'], req['body']
+        role = self.roles.get(user)
+        if not role or not role[0]:
+            raise web.HTTPForbidden()
+        if set(body) != {'current_password', 'new_password'}:
+            return error(400, '请填写当前密码和新密码。')
+        current, new = body['current_password'], body['new_password']
+        if (not isinstance(current, str) or not 1 <= len(current) <= 160
+                or any(0xd800 <= ord(ch) <= 0xdfff for ch in current)):
+            return error(400, '请填写当前密码。')
+        if (not isinstance(new, str) or not 12 <= len(new) <= 128
+                or new != new.strip() or not new.isprintable()):
+            return error(400, '新密码须为 12 至 128 个可打印字符，首尾不留空格。')
+        if new == current:
+            return error(400, '新密码不能与当前密码相同。')
+        attempts = self.password_attempts.setdefault(user, deque())
+        now = time.monotonic()
+        while attempts and now - attempts[0] >= 60:
+            attempts.popleft()
+        if len(attempts) >= 5:
+            return error(429, '操作过于频繁，请稍后再试。')
+        attempts.append(now)
+        async with self.registrations.decisions:
+            if self.roles.get(user) != role:
+                raise web.HTTPUnauthorized()
+            try:
+                await self.verify(user, current)
+            except web.HTTPUnauthorized:
+                return error(400, '当前密码不正确。')
+            salt = secrets.token_hex(16)
+            digest = await asyncio.to_thread(derive, new, salt)
+            with self.db:
+                changed = self.db.execute(
+                    """UPDATE listeners SET salt=?,digest=?,revision=revision+1
+                       WHERE user=? COLLATE BINARY AND admin=1 AND enabled=1 AND revision=?""",
+                    (salt, digest, user, role[1]))
+                if changed.rowcount != 1:
+                    raise web.HTTPUnauthorized()
+                self.db.execute("INSERT INTO audit(ts,event,info) VALUES(?,?,?)",
+                                (int(time.time()), 'user_password_changed', json.dumps([user])))
+            # Both cookie sessions and native access tokens check the role revision.
+            self.refresh_accounts()
+            attempts.clear()
+        return web.json_response({'ok': True})
 
     async def users(self, req):
         require_admin(req)

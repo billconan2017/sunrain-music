@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Display and browse policy for listeners. Source metadata and files stay intact."""
 from itertools import zip_longest
+from pathlib import PurePosixPath
 import re
 
 # Editorial seeds, not a remote chart. Only exact local title/artist pairs can
@@ -107,7 +108,7 @@ _NUMBER = re.compile(r"""(?ix)
     )
 """)
 _UNITS = re.compile(r'^(岁|歲|年|月|天|日|点|點|时|時|分|秒|号|號|次|公里|个|個|只|種|种|度|首|周|倍|颗|顆|人行|人组|小時|小时)')
-def display_title(raw):
+def _strip_number(raw):
     if not raw:return raw
     stripped=raw.lstrip()
     if not stripped.startswith(('(', '（', '[', '【','音轨','T','t')) and not stripped[:1].isdigit():
@@ -120,9 +121,68 @@ def display_title(raw):
         return raw
     return title
 
+_SPACE = re.compile(r'\s+')
+_EDITION = re.compile(
+    r'(?<=[^\W_])(?=[(（](?:[^()（）]{0,80}\b(?:remix|mix|version|edit|live|cover|'
+    r'explicit|acoustic|instrumental|remaster(?:ed)?|bonus track|feat\.?|demo|ver\.?)\b'
+    r'|[^()（）]{0,40}(?:现场版?|演唱会|伴奏|纯音乐|翻唱|混音|重制版|加速版|慢速版))'
+    r'[^()（）]{0,60}[)）])', re.I)
+_PREFIX = re.compile(r"^(?:\(bonus track\)\s*|[^\w]+)+",re.I)
+_CORRECTIONS = {}
+
+def display_title(raw):
+    """Keep meaningful punctuation, real numbers, and distinct recording credits."""
+    if not raw:return raw
+    title=_strip_number(raw)
+    if not title.isprintable() or '  ' in title or title!=title.strip():
+        title=_SPACE.sub(' ',title).strip() or raw
+    if '(' in title or '（' in title:
+        title=_EDITION.sub(' ',title)
+    return title
+
+def search_alias(text):
+    # A pasted display label must also match a compact, unedited catalog title.
+    return re.sub(r'(?<=\w) (?=[(（])','',text)
+
+def sort_title(title):
+    shown=display_title(title) or ''
+    return (_PREFIX.sub('',shown) or shown).casefold()
+
+def recover_title(raw,artist,album,path):
+    """Recover clipped tags only from a matching artist - song - artist - album stem."""
+    if not (raw and artist and album and path and len(raw) in (29,30)):return
+    stem=PurePosixPath(path).stem
+    prefix=artist+' - '
+    if not stem.startswith(prefix+raw):return
+    name,sep,disc=stem[len(prefix):].rpartition(' - '+artist+' - ')
+    if not (sep and disc and name and album.split('(')[0].split('（')[0].strip()==disc):return
+    if (raw.startswith(name+' - ') or (name.startswith(raw) and raw.count('(')>raw.count(')')
+                                        and name.count('(')==name.count(')'))):
+        return name
+
+def load_corrections(db):
+    # Read just the short, suspicious tags via the title index. Do not open audio
+    # files, change curator metadata, or invalidate a concurrent duplicate check.
+    global _CORRECTIONS
+    found={}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='files'").fetchone():
+        for key,title,artist,album,path in db.execute("""
+            SELECT s.id,s.title,s.artist,s.album,f.path FROM xb_song s
+            INDEXED BY xb_av_identity CROSS JOIN files f ON f.id=s.id
+            WHERE s.tab='audio' AND length(s.title) IN (29,30)
+            AND (instr(s.title,' - ') OR instr(s.title,'('))"""):
+            name=recover_title(title,artist,album,path)
+            if name:found[key]=(title,artist,album,name)
+    _CORRECTIONS=found
+
 def display(track):
-    if track.get('kind')=='audio' and not track.get('review') and track.get('title'):
-        cleaned=display_title(track['title'])
+    if (track.get('kind')=='audio' and not track.get('review') and track.get('title')
+            and 'title' not in (track.get('locks') or ())):
+        title=track['title']
+        fix=_CORRECTIONS.get(track.get('id'))
+        if fix and fix[:3]==(title,track.get('artist'),track.get('album')):
+            title=fix[3]
+        cleaned=display_title(title)
         if cleaned!=track['title']:return dict(track,title=cleaned)
     return track
 

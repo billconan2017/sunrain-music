@@ -131,9 +131,6 @@
     <string name="match_video">Find a video for this song</string>
     <string name="video_title">Music videos</string>
     <string name="video_error">Video failed. Check your connection and device codec support.</string>
-    <string name="video_restricted">Video is restricted on this display. Park before trying again.</string>
-    <string name="park_prompt">Do not watch while driving. Confirm that you are safely parked or outside a vehicle. Video pauses music and closes when you leave the app.</string>
-    <string name="park_ok">Parked or outside a car</string>
     <string name="cache_title">Playback cache</string>
     <string name="cache_audio">Audio cache</string>
     <string name="cache_video">Video cache</string>

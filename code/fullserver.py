@@ -106,7 +106,16 @@ def build():
             raise web.HTTPServiceUnavailable()
     app=web.Application(middlewares=[policy],client_max_size=8192)
     app.on_response_prepare.append(headers)
+    played_jobs={}
+    async def on_play(key):
+        try:
+            await asyncio.to_thread(local_jobs.boost_played,key)
+        except Exception:
+            logging.warning('Could not prioritize artwork and lyrics',exc_info=True)
+        finally:
+            played_jobs.pop(key,None)
     async def close(app):
+        if played_jobs:await asyncio.gather(*list(played_jobs.values()),return_exceptions=True)
         db.close()
         if writer:writer.close()
     app.on_cleanup.append(close)
@@ -139,6 +148,16 @@ def build():
     async def logout(req):
         sessions.pop(req['token'],None)
         res=reply(ok=True);res.del_cookie(COOKIE,path='/api')
+        return res
+    async def password(req):
+        if req.query_string:
+            raise web.HTTPBadRequest()
+        res=await store.change_password(req)
+        if res.status==200:
+            for token,entry in list(sessions.items()):
+                if entry[1]==req['user']:
+                    sessions.pop(token,None)
+            res.del_cookie(COOKIE,path='/api')
         return res
     async def me(req):return reply(user=req['user'],admin=req['admin'])
     cached={}
@@ -271,6 +290,11 @@ def build():
                 res=web.StreamResponse(status=206 if rh else 200,headers=h)
                 f.seek(start);await res.prepare(req)
                 if req.method=='HEAD':return res
+                # Native players skip the web client's /api/prepare call. Do not
+                # block their first bytes, or schedule jobs for seeks and previews.
+                if (STUDIO and start==0 and req.path.startswith('/rest/') and t.get('kind')=='audio'
+                        and key not in played_jobs and len(played_jobs)<6):
+                    played_jobs[key]=asyncio.create_task(on_play(key))
                 remaining=stop-start+1
                 while remaining:
                     if not valid():
@@ -289,6 +313,7 @@ def build():
     if STUDIO:
         import library_api,studio
         app.router.add_get('/api/studio/preview/{key}',preview)
+        app.router.add_post('/api/password',password)
         store.attach(app)
         studio.attach(app,writer)
         import fast_api,local_jobs
